@@ -23,6 +23,10 @@ def main(argv=None):
     sub.add_parser("extract", help="解析交易並核對帳單總額")
     sub.add_parser("analyze", help="分析刷卡習慣")
     args = ap.parse_args(argv)
+    # Redirected output on Windows may use a legacy code page; never crash on Chinese text.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
 
     bills, out = Path(args.bills), Path(args.out)
     warning = sync_warning(Path.cwd(), bills, out)
