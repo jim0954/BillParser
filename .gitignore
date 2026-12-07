@@ -1,0 +1,17 @@
+# ---- Personal data: never commit ----
+bills/
+output/
+*.pdf
+*.PDF
+redact_words.txt
+merchant_rules.txt
+merchant_rules.csv
+*.csv
+!merchant_rules.example.csv
+
+# ---- Python ----
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/

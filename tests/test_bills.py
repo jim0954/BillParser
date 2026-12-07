@@ -1,0 +1,188 @@
+"""Self-check with synthetic data only. Run: python -m unittest -v"""
+import csv
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest import mock
+
+from billtool.analyze import analyze, find_recurring
+from billtool.parse import parse_amount, parse_statement, reconcile, to_date
+from billtool.pdfio import DecryptError, PasswordBook, read_pdf
+from billtool.redact import redact
+
+FAKE_STATEMENT = """\
+範例銀行 信用卡帳單
+持卡人 王小明 身分證 A123456789 手機 0912-345-678
+帳單結帳日 113/01/20
+卡號 4311-XXXX-XXXX-1234
+消費日 入帳日 消費說明 新臺幣金額
+12/28 12/30 全聯福利中心 1,234
+01/03 01/05 NETFLIX.COM 390
+01/05 01/06 AMAZON US USD 12.50 398
+01/08 01/09 燦坤 3C 分期 02/12期 2,500
+01/10 01/11 全聯福利中心退貨 200-
+01/12 01/12 感謝您繳款 -15,000
+01/15 01/15 國外交易手續費 6
+卡號 ****-****-****-5678
+01/18 01/19 台灣大哥大 0912345678 699
+本期新增款項 5,027
+本期應繳總額 5,027
+"""
+
+
+class RedactTest(unittest.TestCase):
+    def test_builtin_patterns(self):
+        out = redact("A123456789 0912-345-678 a.b@x.com 1234567890123 4311-1111-2222-1234")
+        self.assertNotIn("A123456789", out)
+        self.assertNotIn("0912", out)
+        self.assertNotIn("a.b@x.com", out)
+        self.assertNotIn("1234567890123", out)
+        self.assertIn("****1234", out)            # card keeps last 4 only
+        self.assertNotIn("4311", out)
+
+    def test_amounts_and_dates_survive(self):
+        text = "113/01/05 全聯 1,234,567 12.50"
+        self.assertEqual(redact(text), text)
+
+    def test_custom_words(self):
+        self.assertEqual(redact("王小明 中山路", ["王小明", "中山路"]), "[REDACTED] [REDACTED]")
+
+
+class ParseTest(unittest.TestCase):
+    def setUp(self):
+        self.txns, self.sdate, self.total, _ = parse_statement(
+            FAKE_STATEMENT, bank="範例", source_file="範例/2024-01.pdf", words=["王小明"])
+
+    def test_dates(self):
+        self.assertEqual(to_date("113/01/05", None), date(2024, 1, 5))
+        self.assertEqual(to_date("2024-01-05", None), date(2024, 1, 5))
+        self.assertEqual(self.sdate, date(2024, 1, 20))
+        self.assertEqual(self.txns[0].txn_date, "2023-12-28")   # year rollover
+
+    def test_amounts(self):
+        self.assertEqual(parse_amount("1,234"), 1234)
+        self.assertEqual(parse_amount("200-"), -200)
+        self.assertEqual(parse_amount("-15,000"), -15000)
+
+    def test_fields(self):
+        by = {t.description: t for t in self.txns}
+        self.assertEqual(len(self.txns), 8)
+        self.assertEqual(by["AMAZON US"].currency, "USD")
+        self.assertEqual(by["AMAZON US"].foreign_amount, "12.50")
+        self.assertEqual(by["AMAZON US"].amount, 398)
+        self.assertEqual(by["燦坤 3C 分期 02/12期"].installment, "02/12")
+        self.assertEqual(by["全聯福利中心退貨"].kind, "refund")
+        self.assertEqual(by["感謝您繳款"].kind, "payment")
+        self.assertEqual(by["國外交易手續費"].kind, "fee")
+        self.assertEqual(by["NETFLIX.COM"].card_last4, "1234")
+        phone = [t for t in self.txns if t.description.startswith("台灣大哥大")][0]
+        self.assertEqual(phone.card_last4, "5678")
+        self.assertNotIn("0912345678", phone.description)
+
+    def test_reconcile(self):
+        self.assertEqual(reconcile(self.txns, self.total), ("OK", 5027))
+        self.assertEqual(reconcile(self.txns[:-1], self.total)[0], "MISMATCH")
+        self.assertEqual(reconcile(self.txns, None)[0], "NO_TOTAL")
+        self.assertEqual(reconcile([], 100)[0], "NO_TXN")
+
+    def test_no_personal_data_in_output(self):
+        blob = " ".join(str(t.row()) for t in self.txns)
+        for secret in ("王小明", "A123456789", "0912", "4311"):
+            self.assertNotIn(secret, blob)
+
+
+class RecurringTest(unittest.TestCase):
+    def test_detects_monthly_subscription(self):
+        rows = []
+        for m in range(1, 7):
+            rows.append({"description": "NETFLIX.COM", "amount": 390.0, "date": date(2024, m, 3)})
+            rows.append({"description": f"全聯 {m}", "amount": 100.0 * m, "date": date(2024, m, 9)})
+        names = [r["merchant"] for r in find_recurring(rows)]
+        self.assertEqual(names, ["NETFLIX.COM"])
+
+    def test_analyze_excludes_payments(self):
+        rows = [
+            {"description": "A", "amount": 100.0, "date": date(2024, 1, 1), "kind": "purchase",
+             "bank": "b", "card_last4": "1", "currency": "TWD", "installment": ""},
+            {"description": "繳款", "amount": -100.0, "date": date(2024, 1, 2), "kind": "payment",
+             "bank": "b", "card_last4": "1", "currency": "TWD", "installment": ""},
+        ]
+        self.assertEqual(analyze(rows, [])["每月消費"], [("2024-01", 100.0)])
+
+
+FONT_CANDIDATES = [
+    "C:/Windows/Fonts/msjh.ttc", "C:/Windows/Fonts/mingliu.ttc", "C:/Windows/Fonts/kaiu.ttf",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+]
+
+
+def make_pdf(path: Path, text: str, password: str):
+    """Encrypted PDF with real Chinese text (needs reportlab + a CJK TTF font)."""
+    from reportlab.lib.pdfencrypt import StandardEncryption
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.pdfgen import canvas
+    font = next(f for f in FONT_CANDIDATES if Path(f).exists())
+    pdfmetrics.registerFont(TTFont("CJK", font))
+    enc = StandardEncryption(password, strength=128) if password else None
+    c = canvas.Canvas(str(path), encrypt=enc)
+    c.setFont("CJK", 10)
+    y = 800
+    for line in text.splitlines():
+        c.drawString(40, y, line)
+        y -= 14
+    c.save()
+
+
+def _can_make_pdf():
+    try:
+        import reportlab  # noqa: F401
+    except ImportError:
+        return False
+    return any(Path(f).exists() for f in FONT_CANDIDATES)
+
+
+@unittest.skipUnless(_can_make_pdf(), "needs reportlab and a CJK font")
+class PdfEndToEndTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "bills" / "銀行A").mkdir(parents=True)
+        (self.root / "bills" / "銀行B").mkdir(parents=True)
+        make_pdf(self.root / "bills" / "銀行A" / "2024-01.pdf", FAKE_STATEMENT, "A123456789")
+        make_pdf(self.root / "bills" / "銀行A" / "copy.pdf", FAKE_STATEMENT, "A123456789")
+        make_pdf(self.root / "bills" / "銀行B" / "2024-01.pdf",
+                 FAKE_STATEMENT.replace("範例銀行", "乙銀行"), "19800101")
+        make_pdf(self.root / "bills" / "銀行B" / "locked.pdf", "x", "unknown-pw")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_multi_password_decrypt(self):
+        book = PasswordBook(["wrong", "19800101", "A123456789"])
+        texts, _ = read_pdf(self.root / "bills" / "銀行A" / "2024-01.pdf", book)
+        self.assertIn("全聯福利中心", texts[0])
+        with self.assertRaises(DecryptError):
+            read_pdf(self.root / "bills" / "銀行B" / "locked.pdf", book)
+
+    def test_extract_cli(self):
+        import bills
+        out = self.root / "output"
+        with mock.patch("billtool.pdfio.getpass.getpass", side_effect=["19800101", "A123456789", ""]):
+            bills.main(["--bills", str(self.root / "bills"), "--out", str(out),
+                        "--words", str(self.root / "none.txt"), "extract"])
+        with (out / "statements.csv").open(encoding="utf-8-sig") as f:
+            status = {r["source_file"].replace("\\", "/"): r["status"] for r in csv.DictReader(f)}
+        self.assertEqual(status, {"銀行A/2024-01.pdf": "OK", "銀行B/2024-01.pdf": "OK",
+                                  "銀行B/locked.pdf": "DECRYPT_FAIL"})   # copy.pdf skipped as duplicate
+        self.assertFalse(list(out.rglob("*.pdf")), "no decrypted PDF may be written")
+        with (out / "transactions.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 16)
+        self.assertNotIn("A123456789", (out / "transactions.csv").read_text(encoding="utf-8-sig"))
+
+
+if __name__ == "__main__":
+    unittest.main()

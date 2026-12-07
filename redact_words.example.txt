@@ -1,0 +1,5 @@
+# Copy this file to redact_words.txt and list one sensitive word per line.
+# redact_words.txt is git-ignored. Lines starting with # are ignored.
+王小明
+中山路一段
+範例股份有限公司

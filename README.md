@@ -1,0 +1,77 @@
+# BillParser：離線信用卡帳單整理器
+
+在**本機離線**批次解密加密的信用卡電子帳單（PDF），抽出交易明細成為結構化 CSV，並核對帳單總額，再分析刷卡習慣（每月趨勢、類別、常去商店、固定扣繳）。
+
+## 安全設計
+
+- **完全離線**：不連網，不呼叫任何外部 API。
+- **密碼不落盤**：執行時以 `getpass` 隱藏輸入多組候選密碼，只存在記憶體中。
+- **不產生解密後的 PDF**：解密和抽字都在記憶體中完成。
+- **只保留需要的欄位**：輸出只有日期、商店、金額、卡號末四碼等。商店說明欄會再經過 regex 打碼：身分證、手機、Email、10–16 碼帳號、自訂敏感詞。
+- **Git 防呆**：`.gitignore` 排除 `bills/`、`output/`、所有 PDF／CSV、`redact_words.txt`、`merchant_rules.csv`。
+- **雲端同步警告**：工作目錄位於 OneDrive／Dropbox／Google Drive／iCloud 時會發出警告。這些資料夾會把帳單同步上雲端，`.gitignore` 管不到。
+
+## 安裝（Windows PowerShell）
+
+```powershell
+git clone https://github.com/jim0954/BillParser.git
+cd BillParser
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+> 請在 **PowerShell 或 cmd** 執行。Git Bash（mintty）下 `getpass` 可能會顯示輸入的字元或卡住。
+
+## 使用方式
+
+1. 把帳單放進 `bills/`，**每家銀行一個子資料夾**（資料夾名稱會成為 `bank` 欄位）：
+   ```
+   bills/國泰/2024-01.pdf
+   bills/玉山/2024-01.pdf
+   ```
+2. （選用）複製 `redact_words.example.txt` 為 `redact_words.txt`，填入姓名、地址等。
+3. （選用）複製 `merchant_rules.example.csv` 為 `merchant_rules.csv`，自訂商店分類。
+4. 執行：
+
+```powershell
+python bills.py extract   # 解析交易 → output/transactions.csv、output/statements.csv
+python bills.py analyze   # 分析報表 → 終端機 + output/analysis/
+python bills.py dump      # 輸出打碼後的頁面文字 → output/dump/（解析有問題時用）
+```
+
+## 帳單核對（重要）
+
+`extract` 會把解析出的「新增款項」加總（不含繳款），和帳單上的「本期新增款項」比對，結果寫在 `output/statements.csv`：
+
+| status | 意義 |
+|---|---|
+| `OK` | 加總吻合（誤差 ≤ 1 元） |
+| `MISMATCH` | 有交易漏抽或多抽 |
+| `NO_TOTAL` | 找不到帳單總額欄位，無法核對 |
+| `NO_TXN` | 一筆交易都沒抽到，版面不支援 |
+| `DECRYPT_FAIL` | 所有候選密碼都打不開 |
+
+非 `OK` 的帳單，請執行 `dump`，打開 `output/dump/` 下對應的 txt 檢查版面，再把**已手動確認無個資**的交易明細片段提供給開發者，新增該銀行的專屬解析器（`billtool/parse.py` 的 `PARSERS`）。
+
+## 目前支援的版面
+
+內建的通用解析器支援「一筆交易一行，開頭為消費日（可再接入帳日），結尾為新臺幣金額」的常見格式，涵蓋：
+
+- 民國／西元日期，以及 `MM/DD` 跨年推算
+- 外幣（`USD 12.50 398`）
+- 分期（`02/12期`）
+- 退款（負數或 `200-`）
+- 繳款、手續費／利息的分類
+- 依「卡號」行判斷卡片末四碼
+
+各銀行的實際版面差異很大，尚未用真實帳單驗證過，請以 `statements.csv` 的核對結果為準。
+
+## 測試
+
+```powershell
+pip install -r requirements-dev.txt
+python -m unittest -v
+```
+
+測試只使用程式產生的假帳單。端對端 PDF 測試需要 `reportlab` 和中文字型（Windows 會自動使用微軟正黑體）。
