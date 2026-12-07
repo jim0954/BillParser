@@ -113,6 +113,7 @@ class RecurringTest(unittest.TestCase):
 
 FONT_CANDIDATES = [
     "C:/Windows/Fonts/msjh.ttc", "C:/Windows/Fonts/mingliu.ttc", "C:/Windows/Fonts/kaiu.ttf",
+    "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simsun.ttc",
     "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
 ]
@@ -182,6 +183,54 @@ class PdfEndToEndTest(unittest.TestCase):
             rows = list(csv.DictReader(f))
         self.assertEqual(len(rows), 16)
         self.assertNotIn("A123456789", (out / "transactions.csv").read_text(encoding="utf-8-sig"))
+
+
+@unittest.skipUnless(_can_make_pdf(), "needs reportlab and a CJK font")
+class GuiTest(unittest.TestCase):
+    """Drive the GUI worker on synthetic PDFs. Skips when no display / tkinter."""
+
+    def setUp(self):
+        try:
+            import tkinter
+        except ImportError:
+            self.skipTest("tkinter not installed")
+        import gui
+        try:
+            self.app = gui.App()
+        except tkinter.TclError as e:
+            self.skipTest(f"no display: {e}")
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        (root / "bills" / "銀行A").mkdir(parents=True)
+        make_pdf(root / "bills" / "銀行A" / "2024-01.pdf", FAKE_STATEMENT, "A123456789")
+        self.app.bills_var.set(str(root / "bills"))
+        self.app.out_var.set(str(root / "output"))
+        self.out = root / "output"
+
+    def tearDown(self):
+        self.app.destroy()
+        self.tmp.cleanup()
+
+    def test_passwords_masked_and_worker_runs(self):
+        import gui
+        for pw in ("wrong", "A123456789", "A123456789"):
+            self.app.pw_entry.insert(0, pw)
+            self.app._add_password()
+        self.assertEqual(self.app.passwords, ["wrong", "A123456789"])          # deduped
+        shown = " ".join(self.app.pw_list.get(0, "end"))
+        self.assertNotIn("A123456789", shown)
+
+        self.app._work(Path(self.app.bills_var.get()), self.out, self.app.passwords,
+                       Path("none.txt"), gui.resource("merchant_rules.example.csv"), True)
+        msgs = []
+        while not self.app.msgs.empty():
+            msgs.append(self.app.msgs.get())
+        result, error = msgs[-1][1]
+        self.assertIsNone(error)
+        self.assertEqual(result["txn_count"], 8)
+        self.assertTrue((self.out / "analysis" / "report.txt").exists())
+        self.assertTrue((self.out / "dump" / "銀行A" / "2024-01.txt").exists())
+        self.assertIn("固定扣繳候選", " ".join(m[1] for m in msgs if m[0] == "log"))
 
 
 if __name__ == "__main__":

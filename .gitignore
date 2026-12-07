@@ -9,6 +9,13 @@ merchant_rules.csv
 *.csv
 !merchant_rules.example.csv
 
+# ---- Build ----
+build/
+dist/
+*.spec
+selftest_bills/
+selftest_out/
+
 # ---- Python ----
 .venv/
 venv/

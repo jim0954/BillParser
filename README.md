@@ -11,7 +11,21 @@
 - **Git 防呆**：`.gitignore` 排除 `bills/`、`output/`、所有 PDF／CSV、`redact_words.txt`、`merchant_rules.csv`。
 - **雲端同步警告**：工作目錄位於 OneDrive／Dropbox／Google Drive／iCloud 時會發出警告。這些資料夾會把帳單同步上雲端，`.gitignore` 管不到。
 
-## 安裝（Windows PowerShell）
+## 一般使用：下載 exe，雙擊執行（不需安裝 Python）
+
+1. 到 [Releases](https://github.com/jim0954/BillParser/releases) 下載最新版的 `BillParser.exe`，放到一個**非雲端同步**的資料夾，例如 `D:\BillParser\`。
+2. 雙擊 `BillParser.exe`。第一次執行若出現「Windows 已保護您的電腦」，點「其他資訊」→「仍要執行」（程式沒有付費的程式碼簽章）。
+3. 程式會在 exe 旁邊建立 `bills` 資料夾。把帳單 PDF 放進去，**每家銀行一個子資料夾**，例如 `bills\國泰\2024-01.pdf`。
+4. 在視窗中輸入所有可能的帳單密碼（每組按 Enter），按「▶ 開始整理」。
+5. 完成後，結果在 exe 旁邊的 `output` 資料夾：
+   - `transactions.csv`：所有交易，可用 Excel 開啟
+   - `statements.csv`：每份帳單的核對結果
+   - `analysis\report.txt`：刷卡習慣分析報表
+   - `analysis\recurring.csv`：固定扣繳候選清單
+
+（選用）在 exe 旁邊放 `redact_words.txt`（自訂敏感詞）或 `merchant_rules.csv`（自訂商店分類），格式參考 Releases 中的範例檔。
+
+## 進階：用 Python 執行命令列版
 
 ```powershell
 git clone https://github.com/jim0954/BillParser.git
@@ -35,6 +49,7 @@ pip install -r requirements.txt
 4. 執行：
 
 ```powershell
+python gui.py             # 視窗版（同 exe）
 python bills.py extract   # 解析交易 → output/transactions.csv、output/statements.csv
 python bills.py analyze   # 分析報表 → 終端機 + output/analysis/
 python bills.py dump      # 輸出打碼後的頁面文字 → output/dump/（解析有問題時用）
@@ -52,7 +67,7 @@ python bills.py dump      # 輸出打碼後的頁面文字 → output/dump/（�
 | `NO_TXN` | 一筆交易都沒抽到，版面不支援 |
 | `DECRYPT_FAIL` | 所有候選密碼都打不開 |
 
-非 `OK` 的帳單，請執行 `dump`，打開 `output/dump/` 下對應的 txt 檢查版面，再把**已手動確認無個資**的交易明細片段提供給開發者，新增該銀行的專屬解析器（`billtool/parse.py` 的 `PARSERS`）。
+非 `OK` 的帳單，請在視窗版勾選「同時輸出版面文字」再執行一次（命令列版執行 `dump`），打開 `output/dump/` 下對應的 txt 檢查版面，再把**已手動確認無個資**的交易明細片段提供給開發者，新增該銀行的專屬解析器（`billtool/parse.py` 的 `PARSERS`）。
 
 ## 目前支援的版面
 

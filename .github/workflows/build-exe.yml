@@ -1,0 +1,57 @@
+name: Build Windows exe
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed only to publish a release on tags
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt pyinstaller
+
+      - name: Unit tests (synthetic data only)
+        run: python -m unittest -v
+
+      - name: Build BillParser.exe
+        run: >
+          pyinstaller --noconfirm --onefile --windowed --name BillParser
+          --collect-data pdfminer
+          --add-data "merchant_rules.example.csv;."
+          gui.py
+
+      - name: Smoke test the exe on synthetic PDFs
+        shell: pwsh
+        run: |
+          python -m tests.fixture "$PWD\selftest_bills"
+          $env:BILLPARSER_SELFTEST_PW = "A123456789"
+          $p = Start-Process "$PWD\dist\BillParser.exe" -ArgumentList "--selftest","$PWD\selftest_bills","$PWD\selftest_out" -Wait -PassThru
+          Get-Content "$PWD\selftest_out\selftest.log" -Encoding utf8
+          if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BillParser-windows
+          path: dist/BillParser.exe
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create ${{ github.ref_name }}
+          dist/BillParser.exe merchant_rules.example.csv redact_words.example.txt
+          --title "BillParser ${{ github.ref_name }}"
+          --notes "下載 BillParser.exe 雙擊執行即可，不需安裝 Python。第一次執行若出現 SmartScreen 警告，請點「其他資訊」→「仍要執行」。"

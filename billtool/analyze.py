@@ -96,21 +96,22 @@ def _fmt(n):
     return f"{n:>12,.0f}"
 
 
-def print_report(res):
+def format_report(res) -> str:
+    lines = []
     for title in ("每月消費", "類別", "卡片", "星期"):
-        print(f"\n== {title} ==")
+        lines.append(f"\n== {title} ==")
         for k, v in res[title]:
-            print(f"  {k:<20}{_fmt(v)}")
-    print("\n== 商店 TOP20（金額 / 次數） ==")
+            lines.append(f"  {k:<20}{_fmt(v)}")
+    lines.append("\n== 商店 TOP20（金額 / 次數） ==")
     for k, amt, cnt in res["商店TOP20"]:
-        print(f"  {k:<24}{_fmt(amt)}  x{cnt}")
-    print("\n== 固定扣繳候選（連續多月、金額穩定） ==")
+        lines.append(f"  {k:<24}{_fmt(amt)}  x{cnt}")
+    lines.append("\n== 固定扣繳候選（連續多月、金額穩定） ==")
     for r in res["固定扣繳候選"]:
-        print(f"  {r['merchant']:<24}{_fmt(r['avg_amount'])}  {r['months']} 個月  最近 {r['last_date']}")
+        lines.append(f"  {r['merchant']:<24}{_fmt(r['avg_amount'])}  {r['months']} 個月  最近 {r['last_date']}")
     fx = res["外幣消費"]
-    print(f"\n== 外幣消費：{len(fx)} 筆，合計 {sum(r['amount'] for r in fx):,.0f} TWD ==")
-    inst = res["分期"]
-    print(f"== 分期：{len(inst)} 筆 ==")
+    lines.append(f"\n== 外幣消費：{len(fx)} 筆，合計 {sum(r['amount'] for r in fx):,.0f} TWD ==")
+    lines.append(f"== 分期：{len(res['分期'])} 筆 ==")
+    return "\n".join(lines)
 
 
 def write_outputs(res, out_dir: Path):
