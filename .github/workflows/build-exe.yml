@@ -13,7 +13,17 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout cannot fetch SHA-256 repositories, so clone with plain git.
+      - name: Checkout (SHA-256 repository)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraHeader="$auth" clone --no-checkout \
+            "https://github.com/${{ github.repository }}.git" .
+          git -c http.extraHeader="$auth" fetch --depth 1 origin "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
 
       - uses: actions/setup-python@v5
         with:
