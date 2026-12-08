@@ -188,3 +188,5 @@ jobs:
             dist\merchant_rules.example.csv dist\redact_words.example.txt `
             --target $env:GITHUB_SHA --title "BillParser $tag" --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          $url = "https://github.com/$env:GH_REPO/releases/download/$tag/BillParser.zip"
+          "## 下載 [BillParser.zip]($url)" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

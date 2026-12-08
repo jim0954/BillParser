@@ -21,7 +21,7 @@
 
 ## 一般使用：下載 exe，雙擊執行（不需安裝 Python）
 
-1. 到 [Releases](https://github.com/jim0954/BillParser/releases) 下載最新版的 `BillParser.zip`，解壓縮到一個**非雲端同步**的資料夾，例如 `D:\BillParser\`。
+1. 到 [Releases](https://github.com/jim0954/BillParser/releases) 下載最新版的 `BillParser.zip`（固定連結，永遠是最新版：<https://github.com/jim0954/BillParser/releases/latest/download/BillParser.zip>），解壓縮到一個**非雲端同步**的資料夾，例如 `D:\BillParser\`。
    - 直接下載 `BillParser.exe` 也可以，但 Edge / Chrome 會因為程式沒有付費簽章而多問兩次「保留」；下載 zip 不會。
    - （建議）核對檔案沒被調包：在 PowerShell 執行 `Get-FileHash BillParser.exe`，結果應與同一個 Release 的 `BillParser.exe.sha256` 相同。
 2. 雙擊 `BillParser.exe`。第一次執行若出現「Windows 已保護您的電腦」，點「其他資訊」→「仍要執行」（程式沒有付費的程式碼簽章）。
