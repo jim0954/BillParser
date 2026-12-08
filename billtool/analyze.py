@@ -2,26 +2,62 @@
 import csv
 import re
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
+
+from .fileio import csv_unsafe, write_csv
 
 WEEKDAYS = "一二三四五六日"
 
 
+DATE_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%m/%d/%Y")
+
+
+def parse_date(s: str) -> date:
+    """ISO dates, plus the forms Excel writes back (2024/1/5) after the user saves the CSV."""
+    s = s.strip()
+    for fmt in DATE_FORMATS:
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            pass
+    raise ValueError(f"無法辨識的日期：{s!r}")
+
+
+def read_csv_rows(path: Path):
+    """Our files are UTF-8; Excel re-saves 'CSV' in the Windows code page (cp950)."""
+    for enc in ("utf-8-sig", "cp950"):
+        try:
+            with path.open(encoding=enc, newline="") as f:
+                return list(csv.DictReader(f))
+        except UnicodeDecodeError:
+            continue
+    raise ValueError(f"{path.name} 的編碼無法辨識，請另存為「CSV UTF-8」")
+
+
 def load_transactions(path: Path):
-    with path.open(encoding="utf-8-sig", newline="") as f:
-        rows = list(csv.DictReader(f))
+    rows = read_csv_rows(path)
     for r in rows:
-        r["amount"] = float(r["amount"])
-        r["date"] = date.fromisoformat(r["txn_date"])
+        for k, v in r.items():
+            if isinstance(v, str):
+                r[k] = csv_unsafe(v)
+        r["amount"] = float(str(r["amount"]).replace(",", ""))
+        r["date"] = parse_date(r["txn_date"])
+        r["txn_date"] = r["date"].isoformat()
+        last4 = (r.get("card_last4") or "").strip()
+        r["card_last4"] = last4.zfill(4) if last4.isdigit() else last4   # Excel drops leading zeros
     return rows
 
 
 def load_rules(path: Path):
     if not path.exists():
         return []
-    with path.open(encoding="utf-8-sig", newline="") as f:
-        return [(r["keyword"].upper(), r["category"]) for r in csv.DictReader(f) if r.get("keyword")]
+    rules = []
+    for r in read_csv_rows(path):
+        kw, cat = (r.get("keyword") or "").strip(), (r.get("category") or "").strip()
+        if kw and cat:
+            rules.append((kw.upper(), cat))
+    return rules
 
 
 def categorize(desc: str, rules):
@@ -50,7 +86,7 @@ def find_recurring(spend, min_months=3, max_ratio=1.25):
             continue
         if max(amounts) / min(amounts) <= max_ratio:
             out.append({
-                "merchant": rows[-1]["description"],
+                "merchant": max(rows, key=lambda r: r["date"])["description"],
                 "months": len(months),
                 "avg_amount": round(sum(amounts) / len(amounts)),
                 "last_date": max(r["date"] for r in rows).isoformat(),
@@ -115,14 +151,9 @@ def format_report(res) -> str:
 
 
 def write_outputs(res, out_dir: Path):
-    out_dir.mkdir(parents=True, exist_ok=True)
     rows = res["_categorized"]
     cols = [c for c in rows[0] if c != "date"] if rows else []
-    with (out_dir / "transactions_categorized.csv").open("w", encoding="utf-8-sig", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
-        w.writeheader()
-        w.writerows(rows)
-    with (out_dir / "recurring.csv").open("w", encoding="utf-8-sig", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["merchant", "months", "avg_amount", "last_date"])
-        w.writeheader()
-        w.writerows(res["固定扣繳候選"])
+    write_csv(out_dir / "transactions_categorized.csv", cols,
+              ({k: v for k, v in r.items() if k != "date"} for r in rows))
+    write_csv(out_dir / "recurring.csv", ["merchant", "months", "avg_amount", "last_date"],
+              res["固定扣繳候選"])

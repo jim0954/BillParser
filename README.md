@@ -5,20 +5,29 @@
 ## 安全設計
 
 - **完全離線**：不連網，不呼叫任何外部 API。
-- **密碼不落盤**：執行時以 `getpass` 隱藏輸入多組候選密碼，只存在記憶體中。
+- **密碼不寫入檔案**：密碼只放在記憶體中（視窗版預設在整理完成後自動清除）。
 - **不產生解密後的 PDF**：解密和抽字都在記憶體中完成。
-- **只保留需要的欄位**：輸出只有日期、商店、金額、卡號末四碼等。商店說明欄會再經過 regex 打碼：身分證、手機、Email、10–16 碼帳號、自訂敏感詞。
-- **Git 防呆**：`.gitignore` 排除 `bills/`、`output/`、所有 PDF／CSV、`redact_words.txt`、`merchant_rules.csv`。
-- **雲端同步警告**：工作目錄位於 OneDrive／Dropbox／Google Drive／iCloud 時會發出警告。這些資料夾會把帳單同步上雲端，`.gitignore` 管不到。
+- **只保留需要的欄位**：輸出只有日期、商店、金額、卡號末四碼等。商店說明欄和檔名都會再經過打碼：身分證／居留證、卡號（只留末四碼）、手機／市話、Email、10 碼以上的帳號或條碼、自訂敏感詞（不分大小寫，容許字間空白）。
+- **版面文字額外遮蔽**：除錯用的版面文字另外遮蔽「持卡人／姓名／地址／信用額度」欄位和住址行，輸出前會跳出個資提醒。
+- **Excel 安全**：CSV 中以 `= + - @` 開頭的文字會加上 `'`，避免 Excel 當成公式執行。
+- **Git 防呆**：`.gitignore` 排除 `bills/`、`output/`、`dump/`、`analysis/`、所有 PDF／CSV、`redact_words.txt`、`merchant_rules.csv`。
+- **雲端同步警告**：帳單、輸出或敏感詞檔位於 OneDrive／SharePoint／Google Drive（含「我的雲端硬碟」）／Dropbox／iCloud／Synology Drive／Nextcloud 等同步資料夾或網路磁碟時，會跳出警告。
+
+### 已知限制
+
+- Python 無法從記憶體中真正抹除字串，Windows 也可能把記憶體內容換頁到硬碟。密碼不會寫入任何檔案，但做不到「記憶體立即歸零」。
+- 輸出的 CSV、報表和版面文字都是明文。建議開啟 BitLocker 磁碟加密，或用完後刪除 `output` 資料夾。
+- 自動遮蔽無法保證完全乾淨。分享任何輸出內容前，請逐行確認。
 
 ## 一般使用：下載 exe，雙擊執行（不需安裝 Python）
 
 1. 到 [Releases](https://github.com/jim0954/BillParser/releases) 下載最新版的 `BillParser.exe`，放到一個**非雲端同步**的資料夾，例如 `D:\BillParser\`。
+   - （建議）核對檔案沒被調包：在 PowerShell 執行 `Get-FileHash BillParser.exe`，結果應與同一個 Release 的 `BillParser.exe.sha256` 相同。
 2. 雙擊 `BillParser.exe`。第一次執行若出現「Windows 已保護您的電腦」，點「其他資訊」→「仍要執行」（程式沒有付費的程式碼簽章）。
 3. 程式會在 exe 旁邊建立 `bills` 資料夾。把帳單 PDF 放進去，**每家銀行一個子資料夾**，例如 `bills\國泰\2024-01.pdf`。
 4. 在視窗中輸入所有可能的帳單密碼（每組按 Enter），按「▶ 開始整理」。
 5. 完成後，結果在 exe 旁邊的 `output` 資料夾：
-   - `transactions.csv`：所有交易，可用 Excel 開啟
+   - `transactions.csv`：所有交易，可用 Excel 開啟（用 Excel 存檔過也能再分析）
    - `statements.csv`：每份帳單的核對結果
    - `analysis\report.txt`：刷卡習慣分析報表
    - `analysis\recurring.csv`：固定扣繳候選清單
@@ -85,8 +94,24 @@ python bills.py dump      # 輸出打碼後的頁面文字 → output/dump/（�
 ## 測試
 
 ```powershell
-pip install -r requirements-dev.txt
+pip install --require-hashes -r requirements-test.lock
 python -m unittest -v
 ```
 
 測試只使用程式產生的假帳單。端對端 PDF 測試需要 `reportlab` 和中文字型（Windows 會自動使用微軟正黑體）。
+
+## 發布新版 exe（維護者）
+
+1. 到 GitHub 的 Releases → **Draft a new release**，建立新的 tag（例如 `v0.2.0`），按 **Publish release**。
+2. GitHub Actions 會自動測試、打包，並把 `BillParser.exe` 和 `BillParser.exe.sha256` 附加到這個 Release。
+
+平常推送到 `main` 只會測試和打包（exe 放在該次 Actions 執行的 Artifacts），不會發布。
+
+### 套件版本鎖定
+
+所有建置和測試用的套件都鎖定版本與雜湊值（`requirements-build.lock`、`requirements-test.lock`），CI 以 `--require-hashes` 安裝。要更新套件時：
+
+```powershell
+uv pip compile requirements-build.in --python-platform windows --python-version 3.12 --generate-hashes -o requirements-build.lock
+uv pip compile requirements-test.in --python-platform windows --python-version 3.12 --generate-hashes -o requirements-test.lock
+```

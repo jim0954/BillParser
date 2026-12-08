@@ -7,9 +7,10 @@ from pathlib import Path
 from unittest import mock
 
 from billtool.analyze import analyze, find_recurring
-from billtool.parse import parse_amount, parse_statement, reconcile, to_date
+from billtool.parse import (find_statement_date, find_total, parse_amount, parse_statement,
+                            reconcile, to_date)
 from billtool.pdfio import DecryptError, PasswordBook, read_pdf
-from billtool.redact import redact
+from billtool.redact import redact, redact_page
 
 FAKE_STATEMENT = """\
 範例銀行 信用卡帳單
@@ -111,6 +112,135 @@ class RecurringTest(unittest.TestCase):
         self.assertEqual(analyze(rows, [])["每月消費"], [("2024-01", 100.0)])
 
 
+class RedactRegressionTest(unittest.TestCase):
+    """Leaks found in the security review (both reviewers), one assertion each."""
+
+    LEAKS = {
+        "new resident certificate": "統一證號 A800000014",
+        "old resident certificate": "居留證 AC12345678",
+        "AMEX card": "卡號 3712-345678-91234",
+        "mobile with spaces": "0912 345 678",
+        "mobile +886": "+886-912-345-678",
+        "landline": "(02)2345-6789 02-23456789",
+        "17+ digit number": "繳費條碼 12345678901234567",
+        "hyphenated account": "帳號 012-345-678901 1234-5678-9012",
+        "bare 16-digit account": "帳號 1234567890123456",
+    }
+
+    def test_all_masked(self):
+        for name, text in self.LEAKS.items():
+            out = redact(text)
+            digits = [tok for tok in out.split() if sum(c.isdigit() for c in tok) >= 8]
+            self.assertFalse(digits, f"{name}: {out}")
+
+    def test_cards_keep_only_last4(self):
+        self.assertEqual(redact("3712-345678-91234"), "****1234")
+        self.assertEqual(redact("4311XXXXXXXX1234"), "****1234")
+
+    def test_bare_16_digits_fully_masked(self):
+        self.assertNotIn("3456", redact("1234567890123456"))
+
+    def test_custom_words_case_and_spacing(self):
+        self.assertEqual(redact("Cardholder: John Doe", ["JOHN DOE"]), "Cardholder: [REDACTED]")
+        self.assertEqual(redact("持卡人 王 小 明", ["王小明"]), "持卡人 [REDACTED]")
+
+    def test_transaction_data_survives(self):
+        for text in ("113/01/05 113/01/07 全聯 1,234", "2024-01-05", "USD 12.50 398",
+                     "分期 02/12期 2,500", "7-ELEVEN 100", "113-01-05 全聯 99"):
+            self.assertEqual(redact(text), text)
+
+    def test_page_dump_masks_labels_and_addresses(self):
+        out = redact_page("持卡人：王大明\n104 台北市中山區南京東路三段 100 號 5 樓\n"
+                          "信用額度 200,000\n01/05 01/06 全聯 100")
+        self.assertNotIn("王大明", out)
+        self.assertNotIn("南京東路", out)
+        self.assertNotIn("200,000", out)
+        self.assertIn("01/05 01/06 全聯 100", out)
+
+
+class ParseRegressionTest(unittest.TestCase):
+    """Parser bugs found in the review, each reproduced first."""
+
+    def one(self, line, header="帳單結帳日 113/01/20"):
+        txns = parse_statement(f"{header}\n{line}", bank="b", source_file="f")[0]
+        self.assertEqual(len(txns), 1, line)
+        return txns[0]
+
+    def test_total_same_line_only_not_phone(self):
+        text = "本期新增款項將於次月帳單顯示\n客服電話 0800-123-456\n本期新增款項 5,027"
+        self.assertEqual(find_total(text), 5027)
+        self.assertIsNone(find_total("本期新增款項\n客服電話 0800-123-456"))
+
+    def test_currency_whitelist(self):
+        t = self.one("01/05 01/06 台北捷運 MRT 1 30")
+        self.assertEqual((t.description, t.currency, t.amount), ("台北捷運 MRT 1", "TWD", 30))
+        self.assertEqual(self.one("01/05 01/06 AMAZON JPY 1500 320").currency, "JPY")
+
+    def test_positive_amount_never_flipped(self):
+        t = self.one("01/06 01/06 飯店取消費 1,200")
+        self.assertEqual((t.kind, t.amount), ("purchase", 1200))
+
+    def test_fee_before_payment(self):
+        self.assertEqual(self.one("01/07 01/07 繳款手續費 15").kind, "fee")
+        self.assertEqual(self.one("01/12 01/12 感謝您繳款 -15,000").kind, "payment")
+
+    def test_two_digit_years(self):
+        self.assertEqual(to_date("24/01/05", None), date(2024, 1, 5))
+        self.assertEqual(to_date("99/12/01", None), date(2010, 12, 1))     # ROC 99
+        self.assertEqual(to_date("113/01/05", None), date(2024, 1, 5))
+
+    def test_short_masked_card_line(self):
+        self.assertEqual(self.one("01/08 01/08 全聯 100", header="帳單結帳日 113/01/20\n卡號 ****1234").card_last4,
+                         "1234")
+        self.assertEqual(self.one("01/08 01/08 全聯 100",
+                                  header="帳單結帳日 113/01/20\n卡號 3712-XXXXXX-X5678").card_last4, "5678")
+
+    def test_filename_month(self):
+        self.assertIsNone(find_statement_date("", "invoice_1001234.pdf"))
+        self.assertEqual(find_statement_date("", "2024-02.pdf"), date(2024, 2, 29))   # month end
+        self.assertEqual(find_statement_date("", "國泰_11303.pdf"), date(2024, 3, 31))
+
+
+class OutputSafetyTest(unittest.TestCase):
+    def test_csv_formula_injection_guard(self):
+        from billtool.fileio import csv_safe, csv_unsafe
+        for v in ("=HYPERLINK(\"x\")", "+1", "-ABC STORE", "@SUM(A1)", " =1"):
+            self.assertTrue(csv_safe(v).startswith("'"), v)
+            self.assertEqual(csv_unsafe(csv_safe(v)), v)
+        self.assertEqual(csv_safe(-15000.0), -15000.0)        # numbers untouched
+        self.assertEqual(csv_safe("全聯"), "全聯")
+
+    def test_analyze_reads_excel_resaved_csv(self):
+        """Excel re-saves dates as 2024/1/5, in cp950, and drops leading zeros."""
+        from billtool.analyze import load_transactions
+        from billtool.parse import Transaction
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "transactions.csv"
+            row = {c: "" for c in Transaction.columns()}
+            row.update(bank="國泰", card_last4="12", txn_date="2024/1/5", description="'=X",
+                       amount="1,234", kind="purchase", currency="TWD")
+            with path.open("w", encoding="cp950", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=Transaction.columns())
+                w.writeheader()
+                w.writerow(row)
+            r = load_transactions(path)[0]
+            self.assertEqual((r["date"], r["amount"], r["card_last4"], r["description"]),
+                             (date(2024, 1, 5), 1234.0, "0012", "=X"))
+
+    def test_merchant_rules_tolerant(self):
+        from billtool.analyze import load_rules
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "rules.csv"
+            path.write_text("keyword,category\n全聯, 超市\nBROKEN\n,空\n", encoding="utf-8")
+            self.assertEqual(load_rules(path), [("全聯", "超市")])
+
+    def test_sync_warning_markers(self):
+        from billtool.runner import sync_warning
+        for p in ("G:/My Drive/bills", "/x/我的雲端硬碟/bills", "/x/SynologyDrive/b", "/x/OneDrive - Corp/b"):
+            self.assertTrue(sync_warning(Path(p)), p)
+        self.assertEqual(sync_warning(Path("/home/user/bills")), "")
+
+
 FONT_CANDIDATES = [
     "C:/Windows/Fonts/msjh.ttc", "C:/Windows/Fonts/mingliu.ttc", "C:/Windows/Fonts/kaiu.ttf",
     "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simsun.ttc",
@@ -183,6 +313,32 @@ class PdfEndToEndTest(unittest.TestCase):
             rows = list(csv.DictReader(f))
         self.assertEqual(len(rows), 16)
         self.assertNotIn("A123456789", (out / "transactions.csv").read_text(encoding="utf-8-sig"))
+
+    def test_bad_files_do_not_stop_batch_and_names_are_redacted(self):
+        from billtool.runner import run_extract
+        bills = self.root / "bills"
+        (bills / "銀行A" / "broken.pdf").write_bytes(b"not a pdf")
+        (bills / "銀行A" / "empty.pdf").write_bytes(b"")
+        make_pdf(bills / "銀行A" / "A123456789_202402.pdf",
+                 FAKE_STATEMENT.replace("範例銀行", "丙銀行"), "A123456789")
+        out = self.root / "out2"
+        logs = []
+        res = run_extract(bills, out, ["A123456789", "19800101"], self.root / "none.txt",
+                          log=logs.append, dump=True)
+        with (out / "statements.csv").open(encoding="utf-8-sig") as f:
+            status = {r["source_file"].replace("\\", "/"): r["status"] for r in csv.DictReader(f)}
+        self.assertEqual(status["銀行A/broken.pdf"], "READ_ERROR")
+        self.assertEqual(status["銀行A/empty.pdf"], "READ_ERROR")
+        self.assertEqual(status["銀行A/[REDACTED]_202402.pdf"], "OK")
+        self.assertEqual(res["txn_count"], 24)
+        everything = "\n".join(logs) + "".join(
+            f.read_text(encoding="utf-8-sig") for f in out.rglob("*") if f.is_file())
+        names = " ".join(str(f) for f in out.rglob("*"))
+        for secret in ("A123456789", "王小明", "0912", "4311"):
+            self.assertNotIn(secret, everything)
+            self.assertNotIn(secret, names)
+        self.assertTrue(list((out / "dump").rglob("*.txt")))
+        self.assertFalse(list(out.rglob("*.tmp")), "no temp files left behind")
 
 
 @unittest.skipUnless(_can_make_pdf(), "needs reportlab and a CJK font")

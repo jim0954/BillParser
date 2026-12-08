@@ -9,6 +9,12 @@ merchant_rules.csv
 *.csv
 !merchant_rules.example.csv
 
+# Output folders under any name (e.g. --out my_result)
+dump/
+analysis/
+*.log
+.*.tmp
+
 # ---- Build ----
 build/
 dist/

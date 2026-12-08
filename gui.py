@@ -10,8 +10,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from billtool.pdfio import find_pdfs
-from billtool.runner import run_analyze, run_dump, run_extract, sync_warning
+from billtool.runner import default_rules, run_analyze, run_extract, sync_warning
 
 APP_TITLE = "BillParser 離線信用卡帳單整理器"
 MASKED = "●" * 8
@@ -30,11 +29,17 @@ def resource(name: str) -> Path:
 
 
 def open_folder(path: Path):
-    path.mkdir(parents=True, exist_ok=True)
-    if sys.platform == "win32":
-        os.startfile(path)  # noqa: S606 - opens Explorer on a local folder
-    else:
-        subprocess.Popen(["xdg-open", str(path)])
+    """Open an existing folder in the file manager; never creates folders from a typo."""
+    if not path.is_dir():
+        messagebox.showwarning(APP_TITLE, f"資料夾不存在：\n{path}")
+        return
+    try:
+        if sys.platform == "win32":
+            os.startfile(path)  # noqa: S606 - opens Explorer on a local folder
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
+    except OSError as e:
+        messagebox.showerror(APP_TITLE, f"無法開啟資料夾：\n{e}")
 
 
 class App(tk.Tk):
@@ -44,13 +49,14 @@ class App(tk.Tk):
         self.geometry("820x640")
         self.minsize(680, 520)
         self.base = base_dir()
-        self.passwords = []          # memory only, cleared on close
+        self.passwords = []          # memory only; cleared after a run (optional) and on close
         self.msgs = queue.Queue()
         self.worker = None
 
         self.bills_var = tk.StringVar(value=str(self.base / "bills"))
         self.out_var = tk.StringVar(value=str(self.base / "output"))
         self.dump_var = tk.BooleanVar(value=False)
+        self.clear_after_var = tk.BooleanVar(value=True)
         self.status_var = tk.StringVar(value="準備就緒")
 
         self._build()
@@ -73,7 +79,7 @@ class App(tk.Tk):
         ttk.Entry(top, textvariable=self.out_var).grid(row=1, column=1, sticky="ew", **pad)
         ttk.Button(top, text="瀏覽…", command=lambda: self._browse(self.out_var)).grid(row=1, column=2, **pad)
 
-        pw = ttk.LabelFrame(self, text="候選密碼（只存在記憶體中，關閉程式即清除）", padding=10)
+        pw = ttk.LabelFrame(self, text="候選密碼（只放在記憶體中，不會寫入任何檔案）", padding=10)
         pw.pack(fill="x", padx=10)
         pw.columnconfigure(0, weight=1)
         self.pw_entry = ttk.Entry(pw, show="●")
@@ -86,6 +92,8 @@ class App(tk.Tk):
         self.pw_list.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(8, 0))
         ttk.Label(pw, text="例如：身分證字號（大寫／小寫）、生日 YYYYMMDD 等，每輸入一組按 Enter。",
                   foreground="#666").grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        ttk.Checkbutton(pw, text="整理完成後自動清除密碼", variable=self.clear_after_var).grid(
+            row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
 
         actions = ttk.Frame(self, padding=(10, 8))
         actions.pack(fill="x")
@@ -157,10 +165,14 @@ class App(tk.Tk):
                 if kind == "log":
                     self._write(payload)
                 elif kind == "done":
-                    self._finish(*payload)
+                    try:
+                        self._finish(*payload)
+                    except Exception as e:  # keep the log pump alive whatever happens
+                        self._write(f"錯誤：{type(e).__name__}: {e}")
         except queue.Empty:
             pass
-        self.after(100, self._drain)
+        finally:
+            self.after(100, self._drain)
 
     def _startup_messages(self):
         bills = Path(self.bills_var.get())
@@ -180,50 +192,67 @@ class App(tk.Tk):
     def _start(self):
         if self.worker and self.worker.is_alive():
             return
+        if self.pw_entry.get():          # typed but not yet added: use it, and clear the box
+            self._add_password()
         bills, out = Path(self.bills_var.get()), Path(self.out_var.get())
-        if not bills.is_dir() or not find_pdfs(bills):
-            messagebox.showwarning(APP_TITLE, f"帳單資料夾裡沒有 PDF：\n{bills}\n\n請先把帳單放進去。")
+        if not bills.is_dir():
+            messagebox.showwarning(APP_TITLE, f"找不到帳單資料夾：\n{bills}")
             return
         if not self.passwords and not messagebox.askyesno(
                 APP_TITLE, "還沒有輸入任何密碼，只能處理未加密的帳單。要繼續嗎？"):
             return
         words = self.base / "redact_words.txt"
-        rules = self.base / "merchant_rules.csv"
-        if not rules.exists():
-            rules = resource("merchant_rules.example.csv")
-        warning = sync_warning(bills, out)
+        rules = default_rules(self.base / "merchant_rules.csv", resource("merchant_rules.example.csv"))
+        warning = sync_warning(self.base, bills, out, words if words.exists() else None)
         if warning:
             self._write(warning)
+            if not messagebox.askyesno(APP_TITLE, warning + "\n\n仍要繼續嗎？", icon="warning"):
+                return
+        dump = self.dump_var.get()
+        if dump and not messagebox.askyesno(APP_TITLE, (
+                "版面文字是帳單整頁內容。程式會自動遮蔽身分證、卡號、電話、帳號、"
+                "姓名／地址欄位，但無法保證完全遮乾淨。\n\n"
+                + ("⚠ 尚未設定 redact_words.txt（自訂敏感詞，例如姓名、住址），遮蔽會更不完整。\n\n"
+                   if not words.exists() else "")
+                + "分享任何版面文字前，請逐行確認沒有個資。要繼續嗎？"), icon="warning"):
+            return
 
         self.start_btn.configure(state="disabled")
         self.progress.start(12)
         self.status_var.set("處理中…")
         self._write("=" * 40)
-        self._write(f"敏感詞檔：{'使用 ' + str(words) if words.exists() else '未設定（只套用內建規則）'}")
+        self._write(f"敏感詞檔：{'已使用 redact_words.txt' if words.exists() else '未設定（只套用內建規則）'}")
         self._write(f"分類規則：{rules.name}")
-        args = (bills, out, list(self.passwords), words, rules, self.dump_var.get())
+        args = (bills, out, list(self.passwords), words, rules, dump)
         self.worker = threading.Thread(target=self._work, args=args, daemon=True)
         self.worker.start()
 
     def _work(self, bills, out, passwords, words, rules, dump):
         try:
-            result = run_extract(bills, out, passwords, words, log=self.log)
-            if dump:
-                run_dump(bills, out, passwords, words, log=self.log)
+            result = run_extract(bills, out, passwords, words, log=self.log, dump=dump)
             if result["txn_count"]:
                 self.log("\n========== 刷卡習慣分析 ==========")
                 run_analyze(out, rules, log=self.log)
             self.msgs.put(("done", (result, None)))
         except Exception as e:  # report every failure in the window
             self.msgs.put(("done", (None, e)))
+        finally:
+            passwords.clear()
 
     def _finish(self, result, error):
         self.progress.stop()
         self.start_btn.configure(state="normal")
+        if self.clear_after_var.get():
+            self._clear_passwords()
+            self._write("密碼已清除。")
         if error:
             self.status_var.set("發生錯誤")
             self._write(f"\n錯誤：{type(error).__name__}: {error}")
             messagebox.showerror(APP_TITLE, f"處理失敗：\n{error}")
+            return
+        if not result["found"]:
+            self.status_var.set("沒有找到 PDF")
+            messagebox.showwarning(APP_TITLE, f"帳單資料夾裡沒有 PDF：\n{self.bills_var.get()}\n\n請先把帳單放進去。")
             return
         ok = result["status"].get("OK", 0)
         total = sum(result["status"].values())
@@ -236,7 +265,11 @@ class App(tk.Tk):
             open_folder(Path(self.out_var.get()))
 
     def _on_close(self):
-        self.passwords.clear()
+        if self.worker and self.worker.is_alive() and not messagebox.askyesno(
+                APP_TITLE, "還在整理中，確定要關閉嗎？\n（已寫出的檔案不會損毀，但這次的結果可能不完整）"):
+            return
+        self._clear_passwords()
+        self.pw_entry.delete(0, "end")
         self.destroy()
 
 
