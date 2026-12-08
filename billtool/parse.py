@@ -13,7 +13,8 @@ from datetime import date
 
 from .redact import redact
 
-AMT = r"-?\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?-?|-?\d+(?:\.\d{1,2})?-?"
+# Without separators at most 7 digits: longer runs are account or barcode numbers.
+AMT = r"-?\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?-?|-?\d{1,7}(?:\.\d{1,2})?-?"
 DATE = r"\d{2,4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[/.-]\d{1,2}"
 FULL_DATE = r"(\d{2,4})\s*[/.\-年]\s*(\d{1,2})\s*[/.\-月]\s*(\d{1,2})"
 

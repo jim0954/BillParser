@@ -21,7 +21,7 @@ STATEMENT_COLUMNS = ["source_file", "bank", "parser", "statement_date", "txn_cou
                      "parsed_sum", "statement_total", "status", "error", "note"]
 # Payment slips are sent alongside statements and hold no transactions. Only the file
 # name decides: statements often carry a slip section, so the text cannot.
-PAYMENT_SLIP = re.compile(r"payment[\s_-]*slip|payslip|繳款單", re.IGNORECASE)
+PAYMENT_SLIP = re.compile(r"payment[\s_-]*slip|payslip|繳款單|繳款聯", re.IGNORECASE)
 
 
 def sync_warning(*paths: Path) -> str:

@@ -408,6 +408,11 @@ Mastercard My樂現金回饋卡****1111
         self.assertEqual(txns[3].description, "台灣大哥大 TW")
         self.assertEqual(reconcile(txns, total), ("OK", 694))
 
+    def test_long_numbers_are_not_amounts(self):
+        txns = parse_statement("帳單結帳日 113/01/20\n01/05 01/05 停車費 1816330000000\n01/06 01/06 超商 120",
+                               bank="b", source_file="f")[0]
+        self.assertEqual([t.amount for t in txns], [120])
+
     def test_positive_auto_debit_is_a_purchase(self):
         t = parse_statement("帳單結帳日 113/01/20\n01/05 01/05 電信費自動扣繳 699",
                             bank="b", source_file="f")[0][0]
