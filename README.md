@@ -21,7 +21,8 @@
 
 ## 一般使用：下載 exe，雙擊執行（不需安裝 Python）
 
-1. 到 [Releases](https://github.com/jim0954/BillParser/releases) 下載最新版的 `BillParser.exe`，放到一個**非雲端同步**的資料夾，例如 `D:\BillParser\`。
+1. 到 [Releases](https://github.com/jim0954/BillParser/releases) 下載最新版的 `BillParser.zip`，解壓縮到一個**非雲端同步**的資料夾，例如 `D:\BillParser\`。
+   - 直接下載 `BillParser.exe` 也可以，但 Edge / Chrome 會因為程式沒有付費簽章而多問兩次「保留」；下載 zip 不會。
    - （建議）核對檔案沒被調包：在 PowerShell 執行 `Get-FileHash BillParser.exe`，結果應與同一個 Release 的 `BillParser.exe.sha256` 相同。
 2. 雙擊 `BillParser.exe`。第一次執行若出現「Windows 已保護您的電腦」，點「其他資訊」→「仍要執行」（程式沒有付費的程式碼簽章）。
 3. 程式會在 exe 旁邊建立 `bills` 資料夾。把帳單 PDF **全部直接放進去**即可，不用分類：程式會依檔名（例如 `ESUN`、`TSB`、`永豐`）和帳單內容自動判斷銀行。若自己建了子資料夾，則以資料夾名稱為準。
@@ -102,7 +103,7 @@ python -m unittest -v
 
 1. 打開 [Actions → Build Windows exe](https://github.com/jim0954/BillParser/actions/workflows/build-exe.yml)。
 2. 按右側的 **Run workflow**，分支選 `main`，在「要發布的版本號」填入新版本（3 或 4 段數字，例如 `26.12.8.1` 或 `0.2.0`），按綠色的 **Run workflow**。
-3. 約 5–10 分鐘後，GitHub 會自動完成測試、打包、自我測試，並建立 Release（例如 `v26.12.8.1`），附上 `BillParser.exe`、`BillParser.exe.sha256` 與範例檔。
+3. 約 5–10 分鐘後，GitHub 會自動完成測試、打包、自我測試，並建立 Release（例如 `v26.12.8.1`），附上 `BillParser.zip`（含 exe、SHA-256 與範例檔）以及單獨的 `BillParser.exe`。
 
 版本號格式錯誤、不是從 `main` 分支執行，或該版本已經存在時，會直接失敗，不會發布。版本號留空則只測試和打包，不發布。
 

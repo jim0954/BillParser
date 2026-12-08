@@ -121,11 +121,16 @@ jobs:
           "$h  BillParser.exe" | Out-File dist\BillParser.exe.sha256 -Encoding ascii -NoNewline
           Write-Host "SHA-256: $h"
           Copy-Item merchant_rules.example.csv, redact_words.example.txt dist\
+          # Browsers warn twice on a downloaded unsigned .exe, not on a .zip.
+          Compress-Archive -Path dist\BillParser.exe, dist\BillParser.exe.sha256, `
+            dist\merchant_rules.example.csv, dist\redact_words.example.txt `
+            -DestinationPath dist\BillParser.zip -CompressionLevel Optimal
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: BillParser-windows
           path: |
+            dist/BillParser.zip
             dist/BillParser.exe
             dist/BillParser.exe.sha256
             dist/merchant_rules.example.csv
@@ -154,7 +159,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          gh release upload "$env:TAG" dist\BillParser.exe dist\BillParser.exe.sha256 `
+          gh release upload "$env:TAG" dist\BillParser.zip dist\BillParser.exe dist\BillParser.exe.sha256 `
             dist\merchant_rules.example.csv dist\redact_words.example.txt --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
 
@@ -171,14 +176,15 @@ jobs:
           if ($LASTEXITCODE -eq 0) { throw "Release $tag 已存在，請換一個版本號" }
           $sha = (Get-Content dist\BillParser.exe.sha256 -Raw).Split(' ')[0]
           $notes = @"
-          下載 **BillParser.exe**，雙擊執行即可，不需安裝 Python。
+          下載 **BillParser.zip**，解壓縮後雙擊 BillParser.exe 執行，不需安裝 Python。
+          （直接下載 .exe 時，瀏覽器會多問兩次「保留」；下載 .zip 不會。）
 
           第一次執行若出現「Windows 已保護您的電腦」，請點「其他資訊」→「仍要執行」。
 
           SHA-256：``$sha``
           （在 PowerShell 執行 ``Get-FileHash BillParser.exe`` 核對）
           "@
-          gh release create $tag dist\BillParser.exe dist\BillParser.exe.sha256 `
+          gh release create $tag dist\BillParser.zip dist\BillParser.exe dist\BillParser.exe.sha256 `
             dist\merchant_rules.example.csv dist\redact_words.example.txt `
             --target $env:GITHUB_SHA --title "BillParser $tag" --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
