@@ -395,6 +395,9 @@ def reconcile(txns, total):
     """Compare parsed new charges (everything except payments) with the statement total."""
     parsed = round(sum(t.amount for t in txns if t.kind != "payment" and t.billed_currency == "TWD"), 2)
     if not txns:
+        # A month with no activity: the statement itself says nothing new was charged.
+        if total is not None and abs(total) <= 1:
+            return "OK", parsed
         return "NO_TXN", parsed
     if total is None:
         return "NO_TOTAL", parsed

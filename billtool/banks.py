@@ -39,6 +39,8 @@ BANKS = [
 def from_filename(name: str) -> str:
     """Match bank codes against whole tokens of the file name, plus Chinese names anywhere."""
     low = name.lower()
+    if re.search(r"(?<![a-z])credita", low):
+        return "華南"        # 華南's e-statements are named CREDITA<number>.pdf
     tokens = set(re.split(r"[^a-z0-9.]+", low)) | set(re.split(r"[^a-z0-9]+", low))
     for bank, zh_names, codes in BANKS:
         if any(z in name for z in zh_names) or bank in name:

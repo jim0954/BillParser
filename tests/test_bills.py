@@ -571,6 +571,11 @@ JCB晶緻正卡末４碼1111
         txns, _, total, _ = parse_statement(text, bank="星展", source_file="2026-09-22_CBGCC.pdf")
         self.assertEqual([t.card_last4 for t in txns], ["", "1111"])
 
+    def test_quiet_month_is_ok(self):
+        txns, _, total, _ = parse_statement("本期應繳總額： 0\n", bank="華南", source_file="CREDITA.pdf")
+        self.assertEqual(reconcile(txns, total), ("OK", 0))
+        self.assertEqual(reconcile([], None), ("NO_TXN", 0))
+
     def test_long_numbers_are_not_amounts(self):
         txns = parse_statement("帳單結帳日 113/01/20\n01/05 01/05 停車費 1816330000000\n01/06 01/06 超商 120",
                                bank="b", source_file="f")[0]
@@ -590,6 +595,7 @@ class BankDetectTest(unittest.TestCase):
             "2026-10-23_ESUN_Estatement_11509.pdf": "玉山",
             "2026-10-29_TSB_Creditcard_Estatement_202610.pdf": "台新",
             "CTBC_202401.pdf": "中國信託",
+            "2026-06-24_CREDITA0123456789.pdf": "華南",
             "2026-08-21_CBGCC-DAILYSTMT_1.pdf": "",
             "robot_2024.pdf": "",          # "bot" only as a whole token
             "Statement.pdf": "",
