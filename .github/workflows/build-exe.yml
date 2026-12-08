@@ -1,13 +1,20 @@
 name: Build Windows exe
 
-# push to main      -> test, build, smoke-test; exe + SHA-256 kept as a workflow artifact
-# release published -> same, then attach exe + SHA-256 to that release
+# push to main                  -> test, build, smoke-test; exe + SHA-256 kept as a workflow artifact
+# Run workflow (with a version)  -> same, then create release v<version> with exe + SHA-256
+#                                   (one click by the repository owner in the Actions tab)
+# release published by hand      -> same, then attach exe + SHA-256 to that release
 on:
   push:
     branches: [main]
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "要發布的版本號，例如 0.2.0（留空 = 只測試和打包，不發布）"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -16,6 +23,17 @@ jobs:
   test:
     runs-on: windows-latest
     steps:
+      # Fail fast, before the 10-minute build, if a release was asked for with a bad version.
+      - name: Check release request
+        if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+          REF: ${{ github.ref }}
+        run: |
+          if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') { throw "版本號格式應為 X.Y.Z，例如 0.2.0（收到：$env:VERSION）" }
+          if ($env:REF -ne 'refs/heads/main') { throw "只能從 main 分支發布（目前：$env:REF）" }
+
       # actions/checkout cannot fetch SHA-256 repositories, so clone with plain git.
       - name: Checkout (SHA-256 repository)
         shell: bash
@@ -116,7 +134,9 @@ jobs:
   # Runs only when the repository owner publishes a release on GitHub.
   release:
     needs: build
-    if: github.event_name == 'release'
+    if: >
+      github.event_name == 'release' ||
+      (github.event_name == 'workflow_dispatch' && inputs.version != '' && github.ref == 'refs/heads/main')
     runs-on: windows-latest
     permissions:
       contents: write
@@ -126,7 +146,8 @@ jobs:
           name: BillParser-windows
           path: dist
 
-      - name: Attach exe and checksum to the release
+      - name: Attach to the release published by hand
+        if: github.event_name == 'release'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -136,3 +157,28 @@ jobs:
           gh release upload "$env:TAG" dist\BillParser.exe dist\BillParser.exe.sha256 `
             dist\merchant_rules.example.csv dist\redact_words.example.txt --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+
+      - name: Create release (one-click from the Actions tab)
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          $tag = "v$env:VERSION"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { throw "Release $tag 已存在，請換一個版本號" }
+          $sha = (Get-Content dist\BillParser.exe.sha256 -Raw).Split(' ')[0]
+          $notes = @"
+          下載 **BillParser.exe**，雙擊執行即可，不需安裝 Python。
+
+          第一次執行若出現「Windows 已保護您的電腦」，請點「其他資訊」→「仍要執行」。
+
+          SHA-256：``$sha``
+          （在 PowerShell 執行 ``Get-FileHash BillParser.exe`` 核對）
+          "@
+          gh release create $tag dist\BillParser.exe dist\BillParser.exe.sha256 `
+            dist\merchant_rules.example.csv dist\redact_words.example.txt `
+            --target $env:GITHUB_SHA --title "BillParser $tag" --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }

@@ -102,8 +102,15 @@ python -m unittest -v
 
 ## 發布新版 exe（維護者）
 
-1. 到 GitHub 的 Releases → **Draft a new release**，建立新的 tag（例如 `v0.2.0`），按 **Publish release**。
-2. GitHub Actions 會自動測試、打包，並把 `BillParser.exe` 和 `BillParser.exe.sha256` 附加到這個 Release。
+**一鍵發布（建議）**
+
+1. 打開 [Actions → Build Windows exe](https://github.com/jim0954/BillParser/actions/workflows/build-exe.yml)。
+2. 按右側的 **Run workflow**，分支選 `main`，在「要發布的版本號」填入新版本（例如 `0.2.0`），按綠色的 **Run workflow**。
+3. 約 5–10 分鐘後，GitHub 會自動完成測試、打包、自我測試，並建立 Release `v0.2.0`，附上 `BillParser.exe`、`BillParser.exe.sha256` 與範例檔。
+
+版本號格式錯誤、不是從 `main` 分支執行，或該版本已經存在時，會直接失敗，不會發布。版本號留空則只測試和打包，不發布。
+
+**手動發布（備用）**：在 Releases → **Draft a new release** 自己建立 tag 並 **Publish release**，GitHub 會自動把 exe 和校驗碼附加上去。
 
 平常推送到 `main` 只會測試和打包（exe 放在該次 Actions 執行的 Artifacts），不會發布。
 
