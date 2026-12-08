@@ -6,6 +6,7 @@ redacted before they are logged or written, since bank downloads may carry an ID
 from collections import Counter
 from pathlib import Path
 
+from . import banks
 from .fileio import write_csv, write_text_atomic
 from .parse import Transaction, parse_statement, reconcile
 from .pdfio import DecryptError, PasswordBook, find_pdfs, read_pdf
@@ -15,7 +16,7 @@ from .redact import load_words, redact, redact_page
 SYNC_MARKERS = ("onedrive", "sharepoint", "dropbox", "google drive", "googledrive", "my drive",
                 "我的雲端硬碟", "icloud", "synologydrive", "nextcloud", "owncloud", "pcloud",
                 "megasync", "\\mega\\", "\\box\\", "/box/", "box sync")
-STATEMENT_COLUMNS = ["source_file", "parser", "statement_date", "txn_count",
+STATEMENT_COLUMNS = ["source_file", "bank", "parser", "statement_date", "txn_count",
                      "parsed_sum", "statement_total", "status", "error"]
 
 
@@ -41,11 +42,6 @@ def default_rules(preferred: Path, fallback: Path) -> Path:
     return preferred if preferred.exists() else fallback
 
 
-def bank_of(pdf: Path, root: Path) -> str:
-    rel = pdf.relative_to(root)
-    return rel.parts[0] if len(rel.parts) > 1 else "unknown"
-
-
 class Batch:
     """Iterate unique, readable PDFs under root.
 
@@ -67,7 +63,9 @@ class Batch:
         for pdf in find_pdfs(self.root):
             self.found += 1
             try:
-                texts, digest = read_pdf(pdf, self.book)
+                # Group passwords by bank when the file name tells us, else by folder.
+                key = banks.from_filename(pdf.name) or pdf.parent
+                texts, digest = read_pdf(pdf, self.book, key)
             except DecryptError:
                 self.failed.append(pdf)
                 continue
@@ -124,26 +122,30 @@ def run_extract(root: Path, out: Path, passwords, words_file: Path, log=print, d
     all_txns, stmts = [], []
     for pdf, texts in batch:
         name = batch.name(pdf)
-        log(f"處理中：{name}")
+        bank = redact(banks.detect(pdf, root, "\n".join(texts[:2])), batch.words)
+        log(f"處理中：{name}（{bank}）")
         if dump:
             _write_dump(batch, pdf, texts, out / "dump")
         try:
             txns, sdate, total, parser = parse_statement(
-                "\n".join(texts), bank=redact(bank_of(pdf, root), batch.words),
+                "\n".join(texts), bank=bank,
                 source_file=name, words=batch.words, filename=pdf.name)
         except Exception as e:  # a parser bug must not lose the other statements
-            stmts.append({"source_file": name, "status": "PARSE_ERROR", "error": type(e).__name__})
+            stmts.append({"source_file": name, "bank": bank, "status": "PARSE_ERROR",
+                          "error": type(e).__name__})
             continue
         status, parsed = reconcile(txns, total)
-        stmts.append({"source_file": name, "parser": parser,
+        stmts.append({"source_file": name, "bank": bank, "parser": parser,
                       "statement_date": sdate.isoformat() if sdate else "",
                       "txn_count": len(txns), "parsed_sum": parsed,
                       "statement_total": "" if total is None else total, "status": status})
         all_txns.extend(txns)
     for pdf in batch.failed:
-        stmts.append({"source_file": batch.name(pdf), "status": "DECRYPT_FAIL"})
+        stmts.append({"source_file": batch.name(pdf), "bank": banks.detect(pdf, root),
+                      "status": "DECRYPT_FAIL"})
     for pdf, err in batch.broken:
-        stmts.append({"source_file": batch.name(pdf), "status": "READ_ERROR", "error": err})
+        stmts.append({"source_file": batch.name(pdf), "bank": banks.detect(pdf, root),
+                      "status": "READ_ERROR", "error": err})
 
     write_csv(out / "transactions.csv", Transaction.columns(),
               (t.row() for t in sorted(all_txns, key=lambda t: t.txn_date)))

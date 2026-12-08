@@ -180,7 +180,7 @@ class App(tk.Tk):
             bills.mkdir(parents=True, exist_ok=True)
             self._write(f"已建立帳單資料夾：{bills}")
         self._write("使用步驟：")
-        self._write("  1. 把帳單 PDF 放進帳單資料夾，每家銀行一個子資料夾，例如 bills\\國泰\\2024-01.pdf")
+        self._write("  1. 把帳單 PDF 全部放進帳單資料夾即可，程式會依檔名和內容自動判斷銀行")
         self._write("  2. 輸入所有可能的帳單密碼，每組按 Enter 加入")
         self._write("  3. 按「開始整理」")
         self._write("本程式完全離線，不會連網。\n")

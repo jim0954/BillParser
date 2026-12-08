@@ -15,22 +15,22 @@ class DecryptError(Exception):
 class PasswordBook:
     """Candidate passwords held in memory only.
 
-    Remembers which password last worked per folder (usually one folder per bank),
-    and tries that one first for the next file in the same folder.
+    Remembers which password last worked per group (the bank, else the folder),
+    and tries that one first for the next file of the same group.
     """
 
     def __init__(self, passwords):
         self.passwords = [p for p in dict.fromkeys(passwords) if p]
         self._last_by_dir = {}
 
-    def candidates(self, path: Path):
-        first = self._last_by_dir.get(path.parent)
+    def candidates(self, key):
+        first = self._last_by_dir.get(key)
         ordered = ([first] if first else []) + [p for p in self.passwords if p != first]
         return [""] + ordered  # "" opens owner-password-only PDFs
 
-    def remember(self, path: Path, password: str):
+    def remember(self, key, password: str):
         if password:
-            self._last_by_dir[path.parent] = password
+            self._last_by_dir[key] = password
 
 
 def prompt_passwords():
@@ -44,7 +44,7 @@ def prompt_passwords():
     return passwords
 
 
-def read_pdf(path: Path, book: PasswordBook):
+def read_pdf(path: Path, book: PasswordBook, key=None):
     """Return (page_texts, content_digest). Raises DecryptError.
 
     The digest is over the extracted text, not the file bytes: re-downloading the
@@ -54,13 +54,14 @@ def read_pdf(path: Path, book: PasswordBook):
     reader = PdfReader(io.BytesIO(data))
     password = ""
     if reader.is_encrypted:
-        for cand in book.candidates(path):
+        key = key if key is not None else path.parent
+        for cand in book.candidates(key):
             if reader.decrypt(cand):
                 password = cand
                 break
         else:
             raise DecryptError(path.name)
-        book.remember(path, password)
+        book.remember(key, password)
     with pdfplumber.open(io.BytesIO(data), password=password) as pdf:
         texts = [page.extract_text() or "" for page in pdf.pages]
     joined = "\f".join(texts)

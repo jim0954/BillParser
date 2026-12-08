@@ -24,7 +24,7 @@
 1. 到 [Releases](https://github.com/jim0954/BillParser/releases) 下載最新版的 `BillParser.exe`，放到一個**非雲端同步**的資料夾，例如 `D:\BillParser\`。
    - （建議）核對檔案沒被調包：在 PowerShell 執行 `Get-FileHash BillParser.exe`，結果應與同一個 Release 的 `BillParser.exe.sha256` 相同。
 2. 雙擊 `BillParser.exe`。第一次執行若出現「Windows 已保護您的電腦」，點「其他資訊」→「仍要執行」（程式沒有付費的程式碼簽章）。
-3. 程式會在 exe 旁邊建立 `bills` 資料夾。把帳單 PDF 放進去，**每家銀行一個子資料夾**，例如 `bills\國泰\2024-01.pdf`。
+3. 程式會在 exe 旁邊建立 `bills` 資料夾。把帳單 PDF **全部直接放進去**即可，不用分類：程式會依檔名（例如 `ESUN`、`TSB`、`永豐`）和帳單內容自動判斷銀行。若自己建了子資料夾，則以資料夾名稱為準。
 4. 在視窗中輸入所有可能的帳單密碼（每組按 Enter），按「▶ 開始整理」。
 5. 完成後，結果在 exe 旁邊的 `output` 資料夾：
    - `transactions.csv`：所有交易，可用 Excel 開啟（用 Excel 存檔過也能再分析）
@@ -48,11 +48,7 @@ pip install -r requirements.txt
 
 ## 使用方式
 
-1. 把帳單放進 `bills/`，**每家銀行一個子資料夾**（資料夾名稱會成為 `bank` 欄位）：
-   ```
-   bills/國泰/2024-01.pdf
-   bills/玉山/2024-01.pdf
-   ```
+1. 把帳單 PDF 全部放進 `bills/`，不用分類。銀行由檔名（例如 `ESUN`、`TSB`、`永豐`）或帳單內容自動判斷；若有子資料夾，則以資料夾名稱為準。
 2. （選用）複製 `redact_words.example.txt` 為 `redact_words.txt`，填入姓名、地址等。
 3. （選用）複製 `merchant_rules.example.csv` 為 `merchant_rules.csv`，自訂商店分類。
 4. 執行：

@@ -205,6 +205,34 @@ class ParseRegressionTest(unittest.TestCase):
         self.assertEqual(find_statement_date("", "國泰_11303.pdf"), date(2024, 3, 31))
 
 
+class BankDetectTest(unittest.TestCase):
+    def test_from_filename(self):
+        from billtool.banks import from_filename
+        cases = {
+            "2026-09-24_永豐銀行信用卡帳單.pdf": "永豐",
+            "2026-10-23_ESUN_Estatement_11509.pdf": "玉山",
+            "2026-10-29_TSB_Creditcard_Estatement_202610.pdf": "台新",
+            "CTBC_202401.pdf": "中國信託",
+            "2026-08-21_CBGCC-DAILYSTMT_1.pdf": "",
+            "robot_2024.pdf": "",          # "bot" only as a whole token
+            "Statement.pdf": "",
+        }
+        for name, bank in cases.items():
+            self.assertEqual(from_filename(name), bank, name)
+
+    def test_from_text_prefers_most_mentioned(self):
+        from billtool.banks import from_text
+        self.assertEqual(from_text("玉山銀行 帳單\n可至台新銀行ATM繳款\n玉山銀行客服"), "玉山")
+
+    def test_subfolder_wins_then_filename_then_text(self):
+        from billtool.banks import detect
+        root = Path("/b")
+        self.assertEqual(detect(Path("/b/我的卡/ESUN.pdf"), root), "我的卡")
+        self.assertEqual(detect(Path("/b/ESUN.pdf"), root, "台新銀行"), "玉山")
+        self.assertEqual(detect(Path("/b/x.pdf"), root, "台新銀行 帳單"), "台新")
+        self.assertEqual(detect(Path("/b/x.pdf"), root), "unknown")
+
+
 class OutputSafetyTest(unittest.TestCase):
     def test_csv_formula_injection_guard(self):
         from billtool.fileio import csv_safe, csv_unsafe
@@ -317,6 +345,20 @@ class PdfEndToEndTest(unittest.TestCase):
             rows = list(csv.DictReader(f))
         self.assertEqual(len(rows), 16)
         self.assertNotIn("A123456789", (out / "transactions.csv").read_text(encoding="utf-8-sig"))
+
+    def test_flat_folder_detects_banks(self):
+        from billtool.runner import run_extract
+        flat = self.root / "flat"
+        flat.mkdir()
+        make_pdf(flat / "2024-01_ESUN_Estatement.pdf", FAKE_STATEMENT, "A123456789")
+        make_pdf(flat / "statement.pdf", FAKE_STATEMENT.replace("範例銀行", "台新銀行"), "19800101")
+        out = self.root / "out_flat"
+        run_extract(flat, out, ["19800101", "A123456789"], self.root / "none.txt", log=lambda m: None)
+        with (out / "statements.csv").open(encoding="utf-8-sig") as f:
+            banks = {r["source_file"]: r["bank"] for r in csv.DictReader(f)}
+        self.assertEqual(banks, {"2024-01_ESUN_Estatement.pdf": "玉山", "statement.pdf": "台新"})
+        with (out / "transactions.csv").open(encoding="utf-8-sig") as f:
+            self.assertEqual({r["bank"] for r in csv.DictReader(f)}, {"玉山", "台新"})
 
     def test_bad_files_do_not_stop_batch_and_names_are_redacted(self):
         from billtool.runner import run_extract
