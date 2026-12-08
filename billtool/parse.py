@@ -25,7 +25,7 @@ CURRENCIES = ("USD|JPY|EUR|GBP|HKD|CNY|RMB|KRW|SGD|AUD|CAD|NZD|THB|MYR|PHP|IDR|V
 #   dates, optional card column (永豐), description,
 #   optional foreign "USD -1.00", optional "TWD" (玉山), TWD amount,
 #   optional installment balance left (永豐), optional location "TW" / "1005 US USD 20.00" (台新)
-_TXN_HEAD = rf"^\s*(?P<d1>{DATE})(?:\s*(?P<d2>{DATE}))?\s+(?:(?P<card>\d{{4}})\s+(?=\S))?"
+_TXN_HEAD = rf"^\s*(?P<d1>{DATE})(?:\s*(?P<d2>{DATE}))?(?:\s+|(?=[^\d\s/.\-]))(?:(?P<card>\d{{4}})\s+(?=\S))?"
 _TXN_TAIL = (
     rf"(?:(?P<cur>{CURRENCIES})\s+(?P<famt>{AMT})\s+)?(?:(?:TWD|NTD|NT\$)\s*)?(?P<amt>{AMT})"
     # A bare 4-digit number at the end (or before the location) is not a second amount:
@@ -35,7 +35,10 @@ _TXN_TAIL = (
     rf"(?:\s+(?P<card2>\d{{4}}))?"
     rf"(?:\s+\d{{1,2}}/\d{{1,2}})?"            # 永豐 conversion date: "14,718 02/25 JPY72,950.000"
     rf"(?:\s+[A-Z]{{1,2}})?"                     # location "TW", or 玉山's mobile-pay code "A"
-    rf"(?:\s+(?P<cur2>{CURRENCIES}|TWD)\s*(?P<famt2>-?[\d,]*\d(?:\.\d+)?)|\s+TWD)?\s*$"
+    rf"(?:\s+(?P<cur2>{CURRENCIES})\s*(?P<famt2>-?[\d,]*\d(?:\.\d+)?)"
+    # TWD as the original currency only after a location (永豐 USD account "86.27 12/25 GB TWD 2,707.00"):
+    # 聯邦 "國外交易手續費 399.00 TWD 6" is a 6 fee on 399, and 玉山 "TWD 6,180 TWD 2,060" charges 2,060.
+    rf"|(?<=[A-Z])\s+(?P<twd2>TWD)\s*(?P<famt3>-?[\d,]*\d(?:\.\d+)?)|\s+TWD)?\s*$"
 )
 TXN_LINE = re.compile(_TXN_HEAD + r"(?P<desc>.+?)\s+" + _TXN_TAIL)
 # Dates and amount with no description: a multi-line description cell was split around
@@ -57,7 +60,7 @@ def _labelled(labels):
 # New charges this period (what parsed purchases + fees + refunds should add up to).
 TOTAL_LABELS = "本期新增款項|本期新增消費|本期消費金額|本期新增金額|本期合計"
 # Amount due = previous balance + payments (negative) + new charges.
-DUE_LABELS = "本期應繳金額合計|本期應繳總金額|本期應繳總額|本期應繳金額|本期總應繳款|本期待繳總額"
+DUE_LABELS = "本期無應繳款|本期應繳金額合計|本期應繳總金額|本期應繳總額|本期應繳金額|本期總應繳款|本期待繳總額"
 PREVIOUS_LABELS = "上期金額|上期應繳金額|上期應繳總金額|上期應繳總額|前期應繳金額|前期應繳總額|上期帳單金額|上期帳單總額|上期待繳總額"
 TOTAL, DUE, PREVIOUS = (_labelled(x) for x in (TOTAL_LABELS, DUE_LABELS, PREVIOUS_LABELS))
 # 聯邦: the transaction list ends with "總計 4,174" on its own line.
@@ -72,7 +75,7 @@ _OPERATOR = re.compile(r"^[-+=/]+$")
 # Banks without one overall total print a subtotal per card (星展: "...新增消費小計 435").
 SUBTOTAL = re.compile(rf"新增消費小計[^\d\-\n]{{0,10}}?({AMT})(?!-?\d)")
 # Total periods, then this period: 永豐 "24-13 期", 兆豐 "分 3期第 1期".
-INSTALLMENT = re.compile(r"(\d{1,2})\s*[/-]\s*(\d{1,2})\s*期|分\s*(\d{1,2})\s*期第\s*(\d{1,2})\s*期")
+INSTALLMENT = re.compile(r"(\d{1,2})\s*[/-]\s*(\d{1,2})\s*期|分\s*(\d{1,2})\s*期之?第\s*(\d{1,2})\s*期")
 FILENAME_YM = re.compile(r"(?<!\d)(?:(20\d{2})[-_]?(0[1-9]|1[0-2])|(1\d{2})[-_]?(0[1-9]|1[0-2]))(?!\d)")
 
 SECTION_CURRENCY = {"臺幣": "TWD", "台幣": "TWD", "新臺幣": "TWD", "美元": "USD", "日圓": "JPY", "日幣": "JPY"}
@@ -237,6 +240,8 @@ def find_total(text: str, txns=()) -> float | None:
         else:
             payments = sum(t.amount for t in txns if t.kind == "payment" and t.billed_currency == "TWD")
             candidates.append(round(due - prev - payments, 2))
+    if re.search(r"無[需須]繳款|本期無應繳款", text):
+        candidates.append(0.0)    # 星展 "無需繳款": nothing new this month
     if not candidates:
         return None
     parsed = sum(t.amount for t in txns if t.kind != "payment" and t.billed_currency == "TWD")
@@ -366,8 +371,8 @@ class GenericParser:
                 post_date=d2.isoformat() if d2 else "",
                 description=redact(desc, words),
                 amount=amount,
-                currency=m.group("cur") or m.group("cur2") or billed,
-                foreign_amount=m.group("famt") or m.group("famt2") or "",
+                currency=m.group("cur") or m.group("cur2") or m.group("twd2") or billed,
+                foreign_amount=m.group("famt") or m.group("famt2") or m.group("famt3") or "",
                 kind=kind,
                 installment="{}/{}期".format(*[g for g in inst.groups() if g]) if inst else "",
                 billed_currency=billed,   # "期" keeps Excel from making it a date

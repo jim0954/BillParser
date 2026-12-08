@@ -576,6 +576,42 @@ JCB晶緻正卡末４碼1111
         self.assertEqual(reconcile(txns, total), ("OK", 0))
         self.assertEqual(reconcile([], None), ("NO_TXN", 0))
 
+    def test_fee_after_original_twd_amount(self):
+        text = """上期金額 1,000
+12/10 12/05 GOOGLE*YOUTUBEPREMIUM G.CO/HELPPAY US 12/04 TWD 399.00 399
+12/10 12/05 國外交易手續費 399.00 TWD 6
+總計 405
+"""
+        txns, _, total, _ = parse_statement(text, bank="聯邦", source_file="UBOT_Estatement_11312.pdf")
+        self.assertEqual([t.amount for t in txns], [399, 6])
+        self.assertEqual(reconcile(txns, total), ("OK", 405))
+
+    def test_esun_installment_total_then_charge(self):
+        text = """卡號：****1111（晶緻卡－正卡）
+07/11 07/21 １１４年全期燃料費 2833-H6 分03期之第01期 TWD 6,180 TWD 2,060
+07/11 07/21 (未到期金額4120元 應付總費用年百分率0%)
+本期合計： TWD 2,060
+"""
+        txns, _, total, _ = parse_statement(text, bank="玉山", source_file="ESUN_Estatement_11406.pdf")
+        self.assertEqual([(t.amount, t.installment) for t in txns], [(2060, "03/01期")])
+        self.assertEqual(reconcile(txns, total), ("OK", 2060))
+
+    def test_mega_payment_without_space_and_quiet_month(self):
+        text = """上期待繳總額（負數代表溢繳金額） 1,000.00
+114/04/08已繳款金額-本行帳戶扣款 -1,000.00
+本期無應繳款 謝謝您（負數代表:溢繳金額） 0.00
+"""
+        txns, _, total, _ = parse_statement(text, bank="兆豐", source_file="MEGA_ebill_11404.pdf")
+        self.assertEqual([(t.kind, t.amount) for t in txns], [("payment", -1000)])
+        self.assertEqual(reconcile(txns, total), ("OK", 0))
+
+    def test_dbs_nothing_due(self):
+        text = """2025/01/19 無需繳款 202,000 20,200/202,000 9.99%至2025/02
+2025/01/06 2025/01/07 銀行自動扣繳 -382
+"""
+        txns, _, total, _ = parse_statement(text, bank="星展", source_file="2025-01-21_CBGCC.pdf")
+        self.assertEqual(reconcile(txns, total), ("OK", 0))
+
     def test_long_numbers_are_not_amounts(self):
         txns = parse_statement("帳單結帳日 113/01/20\n01/05 01/05 停車費 1816330000000\n01/06 01/06 超商 120",
                                bank="b", source_file="f")[0]
