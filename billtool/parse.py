@@ -264,6 +264,12 @@ def classify(desc: str, amount: float) -> str:
     return "purchase"
 
 
+def _desc_card(desc):
+    """兆豐 "****3993年費": the row names its own card."""
+    m = re.match(r"\*{4}(\d{4})", desc)
+    return m.group(1) if m else ""
+
+
 def _is_payment_row(desc, amt_text):
     """華南 "您上期繳款已入帳-ACH自扣 -1,164" mentions 上期 but is the payment itself."""
     return parse_amount(amt_text) < 0 and any(w in desc for w in PAYMENT_WORDS) \
@@ -366,7 +372,8 @@ class GenericParser:
                 bank=bank,
                 source_file=source_file,
                 statement_date=stmt_date.isoformat() if stmt_date else "",
-                card_last4=m.group("card") or (m.group("card2") if not m.group("cur2") else "") or card,
+                card_last4=m.group("card") or (m.group("card2") if not m.group("cur2") else "")
+                or _desc_card(desc) or card,
                 txn_date=d1.isoformat(),
                 post_date=d2.isoformat() if d2 else "",
                 description=redact(desc, words),

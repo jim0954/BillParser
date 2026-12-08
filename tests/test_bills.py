@@ -605,6 +605,11 @@ JCB晶緻正卡末４碼1111
         self.assertEqual([(t.kind, t.amount) for t in txns], [("payment", -1000)])
         self.assertEqual(reconcile(txns, total), ("OK", 0))
 
+    def test_row_names_its_card(self):
+        text = "****1111 本期交易明細\n114/06/20 ****2222年費 TWD 2,400.00 2,400.00\n"
+        txns = parse_statement(text, bank="兆豐", source_file="MEGA_ebill_11406.pdf")[0]
+        self.assertEqual(txns[0].card_last4, "2222")
+
     def test_dbs_nothing_due(self):
         text = """2025/01/19 無需繳款 202,000 20,200/202,000 9.99%至2025/02
 2025/01/06 2025/01/07 銀行自動扣繳 -382
