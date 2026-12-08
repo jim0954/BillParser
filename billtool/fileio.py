@@ -2,15 +2,18 @@
 import csv
 import io
 import os
+import re
 import tempfile
 from pathlib import Path
 
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+_PLAIN_NUMBER = re.compile(r"[+-]?[\d,]*\.?\d+")   # "-1.00" is a number, not a formula
 
 
 def csv_safe(value):
     """Prefix text that Excel would run as a formula with an apostrophe. Numbers pass through."""
-    if isinstance(value, str) and value and (value[0] in _FORMULA_START or value.lstrip()[:1] in _FORMULA_START):
+    if (isinstance(value, str) and value and not _PLAIN_NUMBER.fullmatch(value)
+            and (value[0] in _FORMULA_START or value.lstrip()[:1] in _FORMULA_START)):
         return "'" + value
     return value
 

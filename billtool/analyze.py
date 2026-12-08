@@ -44,7 +44,7 @@ def load_transactions(path: Path):
         r["amount"] = float(str(r["amount"]).replace(",", ""))
         r["date"] = parse_date(r["txn_date"])
         r["txn_date"] = r["date"].isoformat()
-        last4 = (r.get("card_last4") or "").strip()
+        last4 = (r.get("card_last4") or "").strip().lstrip("*")
         r["card_last4"] = last4.zfill(4) if last4.isdigit() else last4   # Excel drops leading zeros
     return rows
 

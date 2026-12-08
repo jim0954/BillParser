@@ -72,7 +72,7 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(by["AMAZON US"].currency, "USD")
         self.assertEqual(by["AMAZON US"].foreign_amount, "12.50")
         self.assertEqual(by["AMAZON US"].amount, 398)
-        self.assertEqual(by["燦坤 3C 分期 02/12期"].installment, "02/12")
+        self.assertEqual(by["燦坤 3C 分期 02/12期"].installment, "02/12期")
         self.assertEqual(by["全聯福利中心退貨"].kind, "refund")
         self.assertEqual(by["感謝您繳款"].kind, "payment")
         self.assertEqual(by["國外交易手續費"].kind, "fee")
@@ -256,20 +256,26 @@ class BankLayoutTest(unittest.TestCase):
 本期應繳總金額： TWD 438
 """
 
+    # Two-line description cells: pdfplumber puts the date/amount line between them.
     TAISHIN = """消費日 入帳起息日 消費明細 新臺幣金額 外幣折算日 消費地 幣別 外幣金額
-115/10/12 115/10/12 台新銀行帳戶自動轉帳扣繳台新信用 -400
+台新銀行帳戶自動轉帳扣繳台新信用
+115/10/12 115/10/12 -400
 卡款
 Richart卡(原@GoGo悠遊御璽) (卡號末四碼:1111)
-115/09/27 115/09/30 樂購蝦皮－聯強國際股份有限公司 10,000 TW
+樂購蝦皮－聯強國際股份有限公司
+115/09/27 115/09/30 10,000 TW
 TAIPEI
 115/09/28 115/09/30 樂購蝦皮－蝦皮直營生活超市TAIPEI 400 TW
-115/09/30 115/10/01 樂購蝦皮－聯強國際股份有限公司 -10,000 TW
+樂購蝦皮－聯強國際股份有限公司
+115/09/30 115/10/01 -10,000 TW
 TAIPEI
-115/10/04 115/10/06 ANTHROPIC* CLAUDE SUBO0880 637 1005 US USD 20.00
+ANTHROPIC* CLAUDE SUBO0880
+115/10/04 115/10/06 637 1005 US USD 20.00
 ANTHRO
 115/10/04 115/10/06 國外交易服務費－637.00 9
-街口商務卡 (卡號末四碼:2222)
-115/09/24 115/09/29 街口電支－台灣電力股份有限公司 1,000 TW
+街口商務卡 (卡號末四碼:0002)
+街口電支－台灣電力股份有限公司
+115/09/24 115/09/29 1,000 TW
 TAIPEI
 本期新增款項 2,046
 """
@@ -280,7 +286,7 @@ TAIPEI
         by = {t.description: t for t in txns}
         self.assertEqual(by["永豐自扣已入帳,謝謝!"].kind, "payment")
         tel = by["24-13 期:中華電信股份有限公司 12345678"]
-        self.assertEqual((tel.amount, tel.card_last4, tel.installment), (500, "2222", "24/13"))
+        self.assertEqual((tel.amount, tel.card_last4, tel.installment), (500, "2222", "24/13期"))
         self.assertEqual(by["6-5 期:115牌照稅 [REDACTED]"].amount, 1500)
         self.assertEqual(by["6-5 期:115牌照稅 [REDACTED]"].txn_date, "2026-04-22")
         self.assertEqual(by["A- TAOBAO 125 LONDON WAGB"].amount, 300)
@@ -299,12 +305,20 @@ TAIPEI
 
     def test_taishin(self):
         txns, _, total, _ = parse_statement(self.TAISHIN, bank="台新", source_file="2026-10-29_TSB.pdf")
-        self.assertEqual(len(txns), 7)
+        self.assertEqual([t.description for t in txns], [
+            "台新銀行帳戶自動轉帳扣繳台新信用卡款",
+            "樂購蝦皮-聯強國際股份有限公司 TAIPEI",
+            "樂購蝦皮-蝦皮直營生活超市TAIPEI",
+            "樂購蝦皮-聯強國際股份有限公司 TAIPEI",
+            "ANTHROPIC* CLAUDE SUBO0880 ANTHRO",
+            "國外交易服務費-637.00",
+            "街口電支-台灣電力股份有限公司 TAIPEI",
+        ])
         self.assertEqual(txns[0].kind, "payment")
-        fx = [t for t in txns if t.description.startswith("ANTHROPIC")][0]
+        fx = txns[4]
         self.assertEqual((fx.amount, fx.currency, fx.foreign_amount, fx.card_last4), (637, "USD", "20.00", "1111"))
-        self.assertEqual(txns[-1].card_last4, "2222")
-        self.assertEqual(txns[1].txn_date, "2026-09-27")
+        self.assertEqual((txns[1].txn_date, txns[1].post_date), ("2026-09-27", "2026-09-30"))
+        self.assertEqual(txns[-1].card_last4, "0002")
         self.assertEqual(reconcile(txns, total), ("OK", 2046))
 
     def test_positive_auto_debit_is_a_purchase(self):
@@ -344,10 +358,12 @@ class BankDetectTest(unittest.TestCase):
 class OutputSafetyTest(unittest.TestCase):
     def test_csv_formula_injection_guard(self):
         from billtool.fileio import csv_safe, csv_unsafe
-        for v in ("=HYPERLINK(\"x\")", "+1", "-ABC STORE", "@SUM(A1)", " =1"):
+        for v in ("=HYPERLINK(\"x\")", "+SUM(A1)", "-ABC STORE", "@SUM(A1)", " =1"):
             self.assertTrue(csv_safe(v).startswith("'"), v)
             self.assertEqual(csv_unsafe(csv_safe(v)), v)
         self.assertEqual(csv_safe(-15000.0), -15000.0)        # numbers untouched
+        self.assertEqual(csv_safe("-1.00"), "-1.00")           # numeric text too: no stray apostrophe
+        self.assertEqual(csv_safe("-1,234"), "-1,234")
         self.assertEqual(csv_safe("全聯"), "全聯")
 
     def test_analyze_reads_excel_resaved_csv(self):
@@ -465,6 +481,8 @@ class PdfEndToEndTest(unittest.TestCase):
         with (out / "statements.csv").open(encoding="utf-8-sig") as f:
             banks = {r["source_file"]: r["bank"] for r in csv.DictReader(f)}
         self.assertEqual(banks, {"2024-01_ESUN_Estatement.pdf": "玉山", "statement.pdf": "台新"})
+        with (out / "transactions.csv").open(encoding="utf-8-sig") as f:
+            self.assertEqual({r["card_last4"] for r in csv.DictReader(f)}, {"****1234", "****5678"})
         with (out / "transactions.csv").open(encoding="utf-8-sig") as f:
             self.assertEqual({r["bank"] for r in csv.DictReader(f)}, {"玉山", "台新"})
 

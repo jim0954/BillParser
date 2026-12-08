@@ -24,12 +24,16 @@ CURRENCIES = ("USD|JPY|EUR|GBP|HKD|CNY|RMB|KRW|SGD|AUD|CAD|NZD|THB|MYR|PHP|IDR|V
 #   dates, optional card column (永豐), description,
 #   optional foreign "USD -1.00", optional "TWD" (玉山), TWD amount,
 #   optional installment balance left (永豐), optional location "TW" / "1005 US USD 20.00" (台新)
-TXN_LINE = re.compile(
-    rf"^\s*(?P<d1>{DATE})\s+(?:(?P<d2>{DATE})\s+)?(?:(?P<card>\d{{4}})\s+(?=\S))?(?P<desc>.+?)\s+"
+_TXN_HEAD = rf"^\s*(?P<d1>{DATE})\s+(?:(?P<d2>{DATE})\s+)?(?:(?P<card>\d{{4}})\s+(?=\S))?"
+_TXN_TAIL = (
     rf"(?:(?P<cur>{CURRENCIES})\s+(?P<famt>{AMT})\s+)?(?:(?:TWD|NTD|NT\$)\s*)?(?P<amt>{AMT})"
     rf"(?:\s+(?P<amt2>{AMT})(?!\s+[A-Z]{{2}}\b))?"
     rf"(?:\s+(?:\d{{4}}\s+)?[A-Z]{{2}}(?:\s+(?P<cur2>{CURRENCIES})\s+(?P<famt2>{AMT}))?)?\s*$"
 )
+TXN_LINE = re.compile(_TXN_HEAD + r"(?P<desc>.+?)\s+" + _TXN_TAIL)
+# Dates and amount with no description: a multi-line description cell was split around
+# this line (台新). The description is the line above plus the line below.
+BARE_LINE = re.compile(_TXN_HEAD + r"(?P<desc>)" + _TXN_TAIL)
 CARD_LINE = re.compile(
     r"(?:[\dXx*]{4}[- ]?){3}(\d{4})(?!\d)"                       # 4311-XXXX-XXXX-1234
     r"|[\dXx*]{4}[- ]?[\dXx*]{6}[- ]?[\dXx*](\d{4})(?!\d)"       # AMEX 3712-XXXXXX-X1234
@@ -163,6 +167,21 @@ def classify(desc: str, amount: float) -> str:
     return "purchase"
 
 
+def _is_description_part(line: str) -> bool:
+    """A plain text line that can be half of a split description cell."""
+    t = line.strip()
+    return bool(t) and not re.match(DATE, t) and not any(w in t for w in SUMMARY_WORDS) \
+        and "消費日" not in t and not CARD_LINE.search(t)
+
+
+def _join(top: str, bottom: str) -> str:
+    """Join the halves; no space between Chinese characters ("台新信用" + "卡款")."""
+    if not top or not bottom:
+        return top or bottom
+    sep = "" if (ord(top[-1]) > 0x2E80 and ord(bottom[0]) > 0x2E80) else " "
+    return top + sep + bottom
+
+
 class GenericParser:
     name = "generic"
 
@@ -173,14 +192,32 @@ class GenericParser:
         txns = []
         card = ""
         ref = stmt_date
-        for line in text.splitlines():
-            m = TXN_LINE.match(line)
+        lines = text.splitlines()
+        prev_text = ""            # last plain text line: may be the top of a split description
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            i += 1
+            m = BARE_LINE.match(line)
+            bare = bool(m)
+            m = m or TXN_LINE.match(line)
             if not m:
                 c = CARD_LINE.search(line)
                 if c and ("卡" in line or re.search(r"[Xx*]{4}", line)):
                     card = next(g for g in c.groups() if g)
+                    prev_text = ""
+                elif _is_description_part(line):
+                    prev_text = line.strip()
+                else:
+                    prev_text = ""
                 continue
             desc = m.group("desc").strip()
+            if bare:
+                below = lines[i].strip() if i < len(lines) and _is_description_part(lines[i]) else ""
+                if below:
+                    i += 1        # consumed: it is this row's second line, not the next row's first
+                desc = _join(prev_text, below)
+            prev_text = ""
             amt_text, inst = m.group("amt"), INSTALLMENT.search(desc)
             if m.group("amt2"):
                 if inst:     # 永豐: "... 950 10,450" = amount, then installment balance left
@@ -210,7 +247,7 @@ class GenericParser:
                 currency=m.group("cur") or m.group("cur2") or "TWD",
                 foreign_amount=m.group("famt") or m.group("famt2") or "",
                 kind=kind,
-                installment=f"{inst.group(1)}/{inst.group(2)}" if inst else "",
+                installment=f"{inst.group(1)}/{inst.group(2)}期" if inst else "",   # "期" keeps Excel from making it a date
             ))
         return txns
 

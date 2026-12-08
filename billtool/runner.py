@@ -87,6 +87,14 @@ class Batch:
             log(f"  = 重複檔案略過：{self.name(pdf)}（同 {self.name(orig)}）")
 
 
+def _csv_row(t: Transaction) -> dict:
+    """Card as ****0005 so Excel keeps the leading zeros (it shows plain 0005 as 5)."""
+    row = t.row()
+    if row["card_last4"]:
+        row["card_last4"] = f"****{row['card_last4']}"
+    return row
+
+
 def _require_dir(root: Path):
     if not root.is_dir():
         raise FileNotFoundError(f"找不到帳單資料夾：{root}")
@@ -148,7 +156,7 @@ def run_extract(root: Path, out: Path, passwords, words_file: Path, log=print, d
                       "status": "READ_ERROR", "error": err})
 
     write_csv(out / "transactions.csv", Transaction.columns(),
-              (t.row() for t in sorted(all_txns, key=lambda t: t.txn_date)))
+              (_csv_row(t) for t in sorted(all_txns, key=lambda t: t.txn_date)))
     write_csv(out / "statements.csv", STATEMENT_COLUMNS, stmts)
 
     counts = Counter(s["status"] for s in stmts)
