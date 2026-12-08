@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "要發布的版本號，例如 0.2.0（留空 = 只測試和打包，不發布）"
+        description: "要發布的版本號，例如 26.12.8.1 或 0.2.0（留空 = 只測試和打包，不發布）"
         required: false
         type: string
 
@@ -31,7 +31,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           REF: ${{ github.ref }}
         run: |
-          if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') { throw "版本號格式應為 X.Y.Z，例如 0.2.0（收到：$env:VERSION）" }
+          if ($env:VERSION -notmatch '^\d+(\.\d+){2,3}\z') { throw "版本號格式應為 3 或 4 段數字，例如 26.12.8.1 或 0.2.0（收到：$env:VERSION）" }
           if ($env:REF -ne 'refs/heads/main') { throw "只能從 main 分支發布（目前：$env:REF）" }
 
       # actions/checkout cannot fetch SHA-256 repositories, so clone with plain git.

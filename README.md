@@ -105,8 +105,8 @@ python -m unittest -v
 **一鍵發布（建議）**
 
 1. 打開 [Actions → Build Windows exe](https://github.com/jim0954/BillParser/actions/workflows/build-exe.yml)。
-2. 按右側的 **Run workflow**，分支選 `main`，在「要發布的版本號」填入新版本（例如 `0.2.0`），按綠色的 **Run workflow**。
-3. 約 5–10 分鐘後，GitHub 會自動完成測試、打包、自我測試，並建立 Release `v0.2.0`，附上 `BillParser.exe`、`BillParser.exe.sha256` 與範例檔。
+2. 按右側的 **Run workflow**，分支選 `main`，在「要發布的版本號」填入新版本（3 或 4 段數字，例如 `26.12.8.1` 或 `0.2.0`），按綠色的 **Run workflow**。
+3. 約 5–10 分鐘後，GitHub 會自動完成測試、打包、自我測試，並建立 Release（例如 `v26.12.8.1`），附上 `BillParser.exe`、`BillParser.exe.sha256` 與範例檔。
 
 版本號格式錯誤、不是從 `main` 分支執行，或該版本已經存在時，會直接失敗，不會發布。版本號留空則只測試和打包，不發布。
 
