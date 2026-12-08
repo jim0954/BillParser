@@ -34,7 +34,7 @@ _TXN_TAIL = (
     rf"(?:\s+(?!\d{{4}}(?:\s+[A-Z]{{2}}\b|\s*$))(?P<amt2>{AMT})(?!\s+[A-Z]{{2}}\b))?"
     rf"(?:\s+(?P<card2>\d{{4}}))?"
     rf"(?:\s+\d{{1,2}}/\d{{1,2}})?"            # 永豐 conversion date: "14,718 02/25 JPY72,950.000"
-    rf"(?:\s+[A-Z]{{2}})?"
+    rf"(?:\s+[A-Z]{{1,2}})?"                     # location "TW", or 玉山's mobile-pay code "A"
     rf"(?:\s+(?P<cur2>{CURRENCIES}|TWD)\s*(?P<famt2>-?[\d,]*\d(?:\.\d+)?)|\s+TWD)?\s*$"
 )
 TXN_LINE = re.compile(_TXN_HEAD + r"(?P<desc>.+?)\s+" + _TXN_TAIL)
@@ -58,7 +58,7 @@ def _labelled(labels):
 TOTAL_LABELS = "本期新增款項|本期新增消費|本期消費金額|本期新增金額|本期合計"
 # Amount due = previous balance + payments (negative) + new charges.
 DUE_LABELS = "本期應繳金額合計|本期應繳總金額|本期應繳總額|本期應繳金額|本期總應繳款|本期待繳總額"
-PREVIOUS_LABELS = "上期應繳金額|上期應繳總金額|上期應繳總額|前期應繳金額|前期應繳總額|上期帳單金額|上期帳單總額|上期待繳總額"
+PREVIOUS_LABELS = "上期金額|上期應繳金額|上期應繳總金額|上期應繳總額|前期應繳金額|前期應繳總額|上期帳單金額|上期帳單總額|上期待繳總額"
 TOTAL, DUE, PREVIOUS = (_labelled(x) for x in (TOTAL_LABELS, DUE_LABELS, PREVIOUS_LABELS))
 # 聯邦: the transaction list ends with "總計 4,174" on its own line.
 GRAND_TOTAL = re.compile(rf"^\s*總計\s+({AMT})\s*$", re.M)
@@ -225,6 +225,10 @@ def find_total(text: str, txns=()) -> float | None:
     grand = GRAND_TOTAL.search(text)
     if grand:
         candidates.append(parse_amount(grand.group(1)))
+        prev = _amount(PREVIOUS, PREVIOUS_LABELS, text, cells)
+        if prev is not None:     # 聯邦's 總計 includes an overpaid "上期金額 -45"
+            payments = sum(t.amount for t in txns if t.kind == "payment" and t.billed_currency == "TWD")
+            candidates.append(round(parse_amount(grand.group(1)) - prev - payments, 2))
     due = _amount(DUE, DUE_LABELS, text, cells)
     if due is not None:
         prev = _amount(PREVIOUS, PREVIOUS_LABELS, text, cells)
@@ -301,7 +305,7 @@ class GenericParser:
                 if line.strip() in SECTION_CURRENCY:
                     billed = SECTION_CURRENCY[line.strip()]
                 c = CARD_LINE.search(line)
-                if c and ("卡" in line or re.search(r"[Xx*]{4}", line)):
+                if c and ("卡" in line or re.search(r"[Xx*]{4}", line)) and "帳號" not in line:
                     card = next(g for g in c.groups() if g)
                     prev_text = ""
                 elif _is_description_part(line):

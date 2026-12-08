@@ -147,6 +147,13 @@ class RedactNamesTest(unittest.TestCase):
         for leak in ("王", "明", "12345"):
             self.assertNotIn(leak, out)
 
+    def test_greeting_name_and_bill_number(self):
+        from billtool.redact import redact_page
+        out = redact_page("親愛的 王＊明 您好：\n王＊明\n代扣－台北水費11412-01-C012345678 TW 613\n親愛的客戶您好")
+        for leak in ("王", "C012345678"):
+            self.assertNotIn(leak, out)
+        self.assertIn("親愛的客戶您好", out)
+
     def test_keeps_cards_and_amounts(self):
         self.assertEqual(redact("My樂現金回饋卡****1111 287.00 親愛的客戶您好"),
                          "My樂現金回饋卡****1111 287.00 親愛的客戶您好")
@@ -532,6 +539,37 @@ JCB晶緻正卡末４碼1111
         self.assertEqual([(t.amount, t.currency) for t in usd],
                          [(-26.07, "USD"), (86.27, "TWD"), (1.29, "USD")])
         self.assertEqual(reconcile(txns, total), ("OK", 1500))     # USD lines not added to TWD
+
+    def test_esun_mobile_pay_code(self):
+        text = """上期應繳金額： TWD 1,000
+08/07 感謝您辦理自動轉帳繳款 TWD -1,000
+卡號：****1111（U Bear卡－正卡）
+07/27 07/31 高鐵智慧型手機ＩＰｈｏｎｅ TWD 1,980 A
+08/03 08/04 國外交易服務費 TWD 9
+本期合計： TWD 1,989
+"""
+        txns, _, total, _ = parse_statement(text, bank="玉山", source_file="ESUN_Estatement_11507.pdf")
+        self.assertEqual(reconcile(txns, total), ("OK", 1989))
+
+    def test_ubot_overpaid_previous(self):
+        text = """入帳日 消費日 消費明細 結匯日 幣別 外幣金額 新臺幣金額
+上期金額 -45
+聯邦綠卡虛擬御璽卡 －正卡 1111
+01/23 01/23 代扣－台電電費 TW 2,000
+02/15 02/15 刷卡現金回饋－聯邦綠卡生活代扣繳回饋 -29
+總計 1,926
+"""
+        txns, _, total, _ = parse_statement(text, bank="聯邦", source_file="UBOT_Estatement_11502.pdf")
+        self.assertEqual(reconcile(txns, total), ("OK", 1971))
+
+    def test_account_line_is_not_a_card(self):
+        text = """轉帳扣繳：台端於永豐商業銀行，帳號****9999將自動扣繳382元
+2026/09/07 2026/09/08 銀行自動扣繳 -435
+以下為星展ECO永續極簡卡(悠遊卡) 正卡（卡號末4碼 1111）新增消費小計 362
+2026/08/19 2026/08/20 全聯商城ＡＰＰ / TWN TAIPEI CITY 362
+"""
+        txns, _, total, _ = parse_statement(text, bank="星展", source_file="2026-09-22_CBGCC.pdf")
+        self.assertEqual([t.card_last4 for t in txns], ["", "1111"])
 
     def test_long_numbers_are_not_amounts(self):
         txns = parse_statement("帳單結帳日 113/01/20\n01/05 01/05 停車費 1816330000000\n01/06 01/06 超商 120",

@@ -28,11 +28,18 @@ _RULES = [
 ]
 # Names next to a title or greeting ("王小明 先生", "親愛的小明卡友"), and names the bank
 # already half-masked ("王○明").
-_NAMES = [
-    re.compile(r"[\u4e00-\u9fff][\u4e00-\u9fff○〇◯ＯO＊*]{1,3}(?=\s*(?:先生|小姐|女士|君(?![\u4e00-\u9fff])))"),
-    re.compile(r"(?<=手機後五碼為)\d{5}"),                     # 星展 "手機後五碼為12345"
-    re.compile(r"(?<=親愛的)[\u4e00-\u9fff]{1,4}?(?=卡友|貴賓|會員)"),
-    re.compile(r"[\u4e00-\u9fff][○〇◯ＯO][\u4e00-\u9fff]{1,2}"),
+_NAME = r"[\u4e00-\u9fff][\u4e00-\u9fff○〇◯ＯO＊*]{1,3}"
+# Rules whose match is a name: also masked wherever else it appears on the same page.
+_NAME_RULES = [
+    re.compile(_NAME + r"(?=\s*(?:先生|小姐|女士|君(?![\u4e00-\u9fff])))"),     # 王小明 先生
+    re.compile(r"(?<=親愛的)[\u4e00-\u9fff]{1,4}?(?=卡友|貴賓|會員)"),            # 親愛的小明卡友
+    re.compile(r"(?:(?<=親愛的 )|(?<=親愛的))(?!客戶|卡友|貴賓|會員)" + _NAME
+               + r"(?=\s*您好)"),                                                # 親愛的 王＊明 您好
+]
+_NAMES = _NAME_RULES + [
+    re.compile(r"[\u4e00-\u9fff][○〇◯ＯO][\u4e00-\u9fff]{1,2}"),               # bank-masked 王○明
+    re.compile(r"(?<=手機後五碼為)\d{5}"),                                       # 星展
+    re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{1,3}\d{8,}(?![A-Za-z0-9])"),           # bill no. C050075467
 ]
 # Numbers the bank partly masked ("1680-18-***989-47", "16801xx0898x47", "(091215****)"):
 # the visible digits still identify the account or phone.
@@ -96,7 +103,7 @@ def _learned_names(text):
     """Names the page itself reveals, to mask them where they stand alone ("林小明" on the
     payment slip): the name before 先生/君, the given name in a greeting, and for a bank-masked
     "林○明" any "林?明"."""
-    words = {m.group(0) for rule in _NAMES[:2] for m in rule.finditer(text)}
+    words = {m.group(0) for rule in _NAME_RULES for m in rule.finditer(text)}
     pats = [re.compile(re.escape(m.group(1)) + r"[\u4e00-\u9fff]{1,2}" + re.escape(m.group(2)))
             for m in re.finditer(r"([\u4e00-\u9fff])[○〇◯ＯO]([\u4e00-\u9fff])", text)]
     return tuple(words), pats
