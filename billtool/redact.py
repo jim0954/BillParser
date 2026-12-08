@@ -29,13 +29,13 @@ _RULES = [
 # Names next to a title or greeting ("王小明 先生", "親愛的小明卡友"), and names the bank
 # already half-masked ("王○明").
 _NAMES = [
-    re.compile(r"[\u4e00-\u9fff]{2,4}(?=\s*(?:先生|小姐|女士))"),
+    re.compile(r"[\u4e00-\u9fff]{2,4}(?=\s*(?:先生|小姐|女士|君)(?![\u4e00-\u9fff]))"),
     re.compile(r"(?<=親愛的)[\u4e00-\u9fff]{1,4}?(?=卡友|貴賓|會員)"),
-    re.compile(r"[\u4e00-\u9fff][○〇◯][\u4e00-\u9fff]{1,2}"),
+    re.compile(r"[\u4e00-\u9fff][○〇◯ＯO][\u4e00-\u9fff]{1,2}"),
 ]
 # Numbers the bank partly masked ("1680-18-***989-47", "16801xx0898x47", "(091215****)"):
 # the visible digits still identify the account or phone.
-_MASKED_NUMBER = re.compile(r"(?<![\w*-])[\dXx*][\dXx*-]{6,}[\dXx*](?![\w*-])")
+_MASKED_NUMBER = re.compile(r"(?<![A-Za-z0-9*-])[\dXx*][\dXx*-]{6,}[\dXx*](?![A-Za-z0-9*-])")
 # Hyphenated account numbers such as 012-345-678901: masked when they hold >= 10 digits.
 _HYPHEN_NUMBER = re.compile(r"(?<![\w-])\d{2,}(?:-\d{2,}){1,4}(?![\w-])")
 
@@ -91,10 +91,25 @@ def redact(text: str, words=()):
     return text
 
 
+def _learned_names(text):
+    """Names the page itself reveals, to mask them where they stand alone ("林小明" on the
+    payment slip): the name before 先生/君, the given name in a greeting, and for a bank-masked
+    "林○明" any "林?明"."""
+    words = {m.group(0) for rule in _NAMES[:2] for m in rule.finditer(text)}
+    pats = [re.compile(re.escape(m.group(1)) + r"[\u4e00-\u9fff]{1,2}" + re.escape(m.group(2)))
+            for m in re.finditer(r"([\u4e00-\u9fff])[○〇◯ＯO]([\u4e00-\u9fff])", text)]
+    return tuple(words), pats
+
+
 def redact_page(text: str, words=()):
     """Stronger masking for full-page dumps: also labelled fields and address lines."""
+    learned, pats = _learned_names(text)
+    for pat in pats:
+        text = pat.sub(MASK, text)
+    # Longest first, so "王小明" goes before its given name "小明" can split it.
+    text = redact(text, sorted(set(words) | set(learned), key=len, reverse=True))
     out = []
-    for line in redact(text, words).splitlines():
+    for line in text.splitlines():
         if _ADDRESS_LINE.search(line):
             out.append(MASK)
             continue

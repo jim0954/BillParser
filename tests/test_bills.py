@@ -123,6 +123,12 @@ class RedactNamesTest(unittest.TestCase):
             for leak in ("小明", "王", "1234", "6789", "091234", "02-234"):
                 self.assertNotIn(leak, out, text)
 
+    def test_page_learns_names(self):
+        from billtool.redact import redact_page
+        out = redact_page("王小明 君\n繳款人\n王小明\n王Ｏ明\n親愛的小明卡友\n電話為02-234XX8X8")
+        for leak in ("小明", "王", "234"):
+            self.assertNotIn(leak, out)
+
     def test_keeps_cards_and_amounts(self):
         self.assertEqual(redact("My樂現金回饋卡****1111 287.00 親愛的客戶您好"),
                          "My樂現金回饋卡****1111 287.00 親愛的客戶您好")
@@ -407,6 +413,80 @@ Mastercard My樂現金回饋卡****1111
             ("payment", -700), ("refund", -4), ("refund", -12), ("purchase", 287), ("purchase", 423)])
         self.assertEqual(txns[3].description, "台灣大哥大 TW")
         self.assertEqual(reconcile(txns, total), ("OK", 694))
+
+    CATHAY = """114/01/21 300,000
+上期帳單總額 700
+01/08 01/08 本行自動扣繳 -700
+繳款小計 -700
+12/21 12/23 全聯線上購－ＰＸＰａｙ 400 1111 TW TWD
+01/19 01/20 全聯線上購－ＰＸＰａｙ 500 1111 TW TWD
+正卡本期消費 900
+本期應繳總額 900
+"""
+
+    MEGA = """幣別 上期待繳總額 已繳金額 本期調整金額 本期新增金額 本期待繳總額 最低應繳金額 繳款截止日
+台幣 0.00 + 0.00 + 0.00 + 1,900.00 = 1,900.00 1,900.00 114/02/10
+上期待繳總額（負數代表溢繳金額） 0.00
+****1111 本期交易明細
+114/01/04114/01/08 綠界科技(自動分期 6000)分 3期第 1期 TAIPEI TWD 2,000.00 2,000.00
+小 計 2,000.00
+114/01/21 e秒刷/e秒通網路2.5% TWD -100.00 -100.00
+本期總應繳款 1,900.00
+"""
+
+    HNCB = """帳單結帳日 繳款截止日 信用額度
+113/12/23 114/01/07 100,000
+上期應繳總額 - 繳款金額 - 調整/退貨金額 + 本期新增款項 = 本期應繳總額 本期最低應繳金額
+1,000 1,000 0 1,500 1,450 1,000
+113/12/23 上期應繳總額： 1,000
+113/12/10 113/12/10 您上期繳款已入帳－ＡＣＨ自扣 -1,000
+113/12/23 113/12/23 ｉ網購生活卡網路消費現金回饋 -50
+113/12/23 上期溢繳款項小計 -50
+ｉ網購生活卡彩繪繽紛： ****1111
+113/11/20 113/11/25 ｉ－連加＊博客來 1,500 TW
+＊＊＊消費小計＊＊＊ 1,500
+本期應繳總額： 1,450
+"""
+
+    FUBON = """前期應繳總額 - 繳(退)金額 - 本期調整金額 + 本期新增 = 本期應繳總額(註三) 最低應繳金額 結帳日循環信用本金(註二)
+-200 50 0 500 250 250 0
+前期應繳總額 -200
+115/05/18 刷卡金入帳－ＪＣＢ悠遊卡回饋 115/05/18 -50
+JCB晶緻正卡末４碼1111
+115/04/20 悠遊卡自動加值－全家便利商店 115/04/23 TWD 500
+本期應繳金額 250
+為保護您的權益，提醒您帳單結帳日如遇連續假日，本行將提前至該連續假日首日結算。
+【卡友信貸限時申辦】115年06月21日前申辦
+"""
+
+    def test_cathay(self):
+        txns, _, total, _ = parse_statement(self.CATHAY, bank="國泰世華", source_file="x_11401.pdf")
+        self.assertEqual([(t.kind, t.amount, t.card_last4) for t in txns],
+                         [("payment", -700, ""), ("purchase", 400, "1111"), ("purchase", 500, "1111")])
+        self.assertEqual(txns[1].txn_date, "2024-12-21")
+        self.assertEqual(reconcile(txns, total), ("OK", 900))       # not the 300,000 credit limit
+
+    def test_mega(self):
+        txns, _, total, _ = parse_statement(self.MEGA, bank="兆豐", source_file="MEGA_ebill_11401.pdf")
+        self.assertEqual([(t.txn_date, t.post_date, t.amount, t.installment) for t in txns][0],
+                         ("2025-01-04", "2025-01-08", 2000, "3/1期"))
+        self.assertEqual(reconcile(txns, total), ("OK", 1900))
+
+    def test_hncb(self):
+        txns, d, total, _ = parse_statement(self.HNCB, bank="華南", source_file="CREDITA.pdf")
+        self.assertEqual(d.isoformat(), "2024-12-23")
+        self.assertEqual([(t.kind, t.amount) for t in txns],
+                         [("payment", -1000), ("refund", -50), ("purchase", 1500)])
+        self.assertEqual(reconcile(txns, total), ("OK", 1450))
+
+    def test_fubon(self):
+        txns, d, total, _ = parse_statement(self.FUBON, bank="富邦",
+                                            source_file="2026-05-25_2026年5月信用卡帳單.pdf")
+        self.assertEqual(d.isoformat(), "2026-05-31")        # not the 06/21 in a notice
+        self.assertEqual([(t.description, t.post_date, t.amount) for t in txns], [
+            ("刷卡金入帳-JCB悠遊卡回饋", "2026-05-18", -50),
+            ("悠遊卡自動加值-全家便利商店", "2026-04-23", 500)])
+        self.assertEqual(reconcile(txns, total), ("OK", 450))
 
     def test_long_numbers_are_not_amounts(self):
         txns = parse_statement("帳單結帳日 113/01/20\n01/05 01/05 停車費 1816330000000\n01/06 01/06 超商 120",

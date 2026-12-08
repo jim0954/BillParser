@@ -7,16 +7,16 @@ from pathlib import Path
 
 # (bank name, Chinese names found in statement text, codes found in file names)
 BANKS = [
-    ("國泰世華", ("國泰世華",), ("cathay", "cub")),
+    ("國泰世華", ("國泰世華", "cathaybk", "CUBE App"), ("cathay", "cub")),
     ("中國信託", ("中國信託", "中信銀"), ("ctbc", "chinatrust")),
     ("台新", ("台新銀行", "台新國際"), ("taishin", "tsb")),
     ("玉山", ("玉山銀行", "玉山商業"), ("esun", "e.sun")),
     ("永豐", ("永豐銀行", "永豐商業"), ("sinopac",)),
-    ("富邦", ("台北富邦", "富邦銀行"), ("fubon",)),
+    ("富邦", ("台北富邦", "富邦銀行", "富邦信用卡", "富邦J卡", "fubon.com"), ("fubon",)),
     ("聯邦", ("聯邦銀行", "聯邦商業"), ("ubot",)),
     ("第一銀行", ("第一銀行", "第一商業銀行"), ("firstbank",)),
-    ("華南", ("華南銀行", "華南商業"), ("hncb",)),
-    ("兆豐", ("兆豐銀行", "兆豐國際"), ("megabank", "mega")),
+    ("華南", ("華南銀行", "華南商業", "華南信用卡", "華銀", "hncb"), ("hncb",)),
+    ("兆豐", ("兆豐銀行", "兆豐國際", "兆豐卡"), ("megabank", "mega")),
     ("合作金庫", ("合作金庫",), ("tcb", "tcbbank")),
     ("彰化銀行", ("彰化銀行", "彰化商業"), ("chb",)),
     ("土地銀行", ("土地銀行",), ("landbank",)),
