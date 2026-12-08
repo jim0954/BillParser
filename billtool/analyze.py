@@ -67,7 +67,8 @@ def categorize(desc: str, rules):
 
 def merchant_key(desc: str) -> str:
     """Group variants of one merchant: drop spaces, long digit runs and masks."""
-    s = desc.upper().replace("[REDACTED]", "")
+    s = desc.split(" / ")[0]                        # drop location: "全聯商城APP / TWN TAIPEI CITY"
+    s = s.upper().replace("[REDACTED]", "")
     s = re.sub(r"\d{3,}|[\s*#]", "", s)
     s = re.sub(r"\d{1,2}/\d{1,2}期", "", s)
     return s[:24] or desc

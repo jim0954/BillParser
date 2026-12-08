@@ -205,6 +205,32 @@ class ParseRegressionTest(unittest.TestCase):
         self.assertEqual(find_statement_date("", "國泰_11303.pdf"), date(2024, 3, 31))
 
 
+class BankLayoutTest(unittest.TestCase):
+    """Layouts seen in real statements, rebuilt with made-up numbers."""
+
+    DBS = """您本期的消費明細如下 000001-2 / 2
+消費日 入帳起息日 消費明細（含消費地） 外幣折算日 幣別金額/幣別 新台幣金額
+2026/08/06 2026/08/07 銀行自動扣繳 -2,000
+以下為星展ECO永續極簡卡(悠遊卡) 正卡（卡號末4碼 9999）新增消費小計 800
+2026/07/20 2026/07/21 全聯商城ＡＰＰ / TWN TAIPEI CITY 500
+2026/07/25 2026/07/26 ＵＢＥＲ ＥＡＴＳ / TWN TAIPEI 300
+"""
+
+    def test_dbs(self):
+        from billtool.analyze import merchant_key
+        txns, _, total, _ = parse_statement(self.DBS, bank="星展", source_file="x.pdf")
+        self.assertEqual([(t.kind, t.amount, t.card_last4) for t in txns],
+                         [("payment", -2000, ""), ("purchase", 500, "9999"), ("purchase", 300, "9999")])
+        self.assertEqual(txns[1].description, "全聯商城APP / TWN TAIPEI CITY")   # full-width normalized
+        self.assertEqual(merchant_key(txns[1].description), "全聯商城APP")      # location dropped
+        self.assertEqual(reconcile(txns, total), ("OK", 800))
+
+    def test_positive_auto_debit_is_a_purchase(self):
+        t = parse_statement("帳單結帳日 113/01/20\n01/05 01/05 電信費自動扣繳 699",
+                            bank="b", source_file="f")[0][0]
+        self.assertEqual(t.kind, "purchase")
+
+
 class BankDetectTest(unittest.TestCase):
     def test_from_filename(self):
         from billtool.banks import from_filename

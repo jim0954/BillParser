@@ -7,6 +7,7 @@ first whose `matches()` returns True is used.
 """
 import calendar
 import re
+import unicodedata
 from dataclasses import dataclass, asdict, fields
 from datetime import date
 
@@ -26,17 +27,19 @@ TXN_LINE = re.compile(
 CARD_LINE = re.compile(
     r"(?:[\dXx*]{4}[- ]?){3}(\d{4})(?!\d)"                       # 4311-XXXX-XXXX-1234
     r"|[\dXx*]{4}[- ]?[\dXx*]{6}[- ]?[\dXx*](\d{4})(?!\d)"       # AMEX 3712-XXXXXX-X1234
-    r"|末四碼\D{0,5}(\d{4})(?!\d)"                               # 末四碼 1234
+    r"|末[四4]碼\D{0,5}(\d{4})(?!\d)"                            # 末四碼 1234 / 末4碼 1234
     r"|[Xx*]{4,}[- ]?(\d{4})(?!\d)"                               # ****1234
 )
 STMT_DATE = re.compile(rf"(?:結帳日|帳單日)(?:期)?\s*[:：]?\s*{FULL_DATE}")
 # Same line only, and the amount must not continue as a phone number ("0800-123-456").
 TOTAL = re.compile(rf"(?:本期新增款項|本期新增消費|本期消費金額|本期新增金額)[^\d\-\n]{{0,30}}?({AMT})(?!-?\d)")
+# Banks without one overall total print a subtotal per card (星展: "...新增消費小計 435").
+SUBTOTAL = re.compile(rf"新增消費小計[^\d\-\n]{{0,10}}?({AMT})(?!-?\d)")
 INSTALLMENT = re.compile(r"(\d{1,2})\s*/\s*(\d{1,2})\s*期")
 FILENAME_YM = re.compile(r"(?<!\d)(?:(20\d{2})[-_]?(0[1-9]|1[0-2])|(1\d{2})[-_]?(0[1-9]|1[0-2]))(?!\d)")
 
 SUMMARY_WORDS = ("本期", "應繳", "上期", "前期", "合計", "小計", "總計", "最低")
-PAYMENT_WORDS = ("繳款", "還款", "感謝您")
+PAYMENT_WORDS = ("繳款", "還款", "感謝您", "扣繳", "自動扣款", "轉帳")
 FEE_WORDS = ("利息", "手續費", "年費", "違約金", "循環")
 
 
@@ -107,15 +110,23 @@ def find_statement_date(text: str, filename: str) -> date | None:
 
 
 def find_total(text: str) -> float | None:
+    """Overall new-charges total; else the sum of per-card subtotals; else None."""
     m = TOTAL.search(text)
-    return parse_amount(m.group(1)) if m else None
+    if m:
+        return parse_amount(m.group(1))
+    subs = SUBTOTAL.findall(text)
+    return round(sum(parse_amount(a) for a in subs), 2) if subs else None
 
 
 def classify(desc: str, amount: float) -> str:
-    """Fees first ("繳款手續費" is a fee). The sign is never changed: refunds are negative."""
+    """Fees first ("繳款手續費" is a fee). The sign is never changed: refunds are negative.
+
+    A payment is money coming in, so it must be negative: a positive "電信費自動扣繳"
+    is a purchase charged to the card, while "銀行自動扣繳 -1,145" pays the bill.
+    """
     if any(w in desc for w in FEE_WORDS):
         return "fee"
-    if any(w in desc for w in PAYMENT_WORDS):
+    if amount < 0 and any(w in desc for w in PAYMENT_WORDS):
         return "payment"
     if amount < 0:
         return "refund"
@@ -176,6 +187,7 @@ def parse_statement(text, *, bank, source_file, words=(), filename=None):
     source_file is stored in the output (pass it redacted); filename is the real file
     name, used only to guess the statement month.
     """
+    text = unicodedata.normalize("NFKC", text)   # full-width "ＡＰＰ", "１２３" -> "APP", "123"
     stmt_date = find_statement_date(text, filename if filename is not None else source_file)
     parser = next(p for p in PARSERS if p.matches(text))
     txns = parser.parse(text, bank=bank, source_file=source_file, stmt_date=stmt_date, words=words)
