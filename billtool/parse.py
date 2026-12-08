@@ -33,7 +33,9 @@ _TXN_TAIL = (
     # conversion date before a foreign amount ("637 1005 US USD 20.00").
     rf"(?:\s+(?!\d{{4}}(?:\s+[A-Z]{{2}}\b|\s*$))(?P<amt2>{AMT})(?!\s+[A-Z]{{2}}\b))?"
     rf"(?:\s+(?P<card2>\d{{4}}))?"
-    rf"(?:\s+[A-Z]{{2}}(?:\s+(?P<cur2>{CURRENCIES})\s+(?P<famt2>{AMT})|\s+TWD)?)?\s*$"
+    rf"(?:\s+\d{{1,2}}/\d{{1,2}})?"            # 永豐 conversion date: "14,718 02/25 JPY72,950.000"
+    rf"(?:\s+[A-Z]{{2}})?"
+    rf"(?:\s+(?P<cur2>{CURRENCIES}|TWD)\s*(?P<famt2>-?[\d,]*\d(?:\.\d+)?)|\s+TWD)?\s*$"
 )
 TXN_LINE = re.compile(_TXN_HEAD + r"(?P<desc>.+?)\s+" + _TXN_TAIL)
 # Dates and amount with no description: a multi-line description cell was split around
@@ -56,7 +58,7 @@ def _labelled(labels):
 TOTAL_LABELS = "本期新增款項|本期新增消費|本期消費金額|本期新增金額|本期合計"
 # Amount due = previous balance + payments (negative) + new charges.
 DUE_LABELS = "本期應繳金額合計|本期應繳總金額|本期應繳總額|本期應繳金額|本期總應繳款|本期待繳總額"
-PREVIOUS_LABELS = "上期應繳金額|上期應繳總額|前期應繳金額|前期應繳總額|上期帳單金額|上期帳單總額|上期待繳總額"
+PREVIOUS_LABELS = "上期應繳金額|上期應繳總金額|上期應繳總額|前期應繳金額|前期應繳總額|上期帳單金額|上期帳單總額|上期待繳總額"
 TOTAL, DUE, PREVIOUS = (_labelled(x) for x in (TOTAL_LABELS, DUE_LABELS, PREVIOUS_LABELS))
 # 聯邦: the transaction list ends with "總計 4,174" on its own line.
 GRAND_TOTAL = re.compile(rf"^\s*總計\s+({AMT})\s*$", re.M)
@@ -73,6 +75,7 @@ SUBTOTAL = re.compile(rf"新增消費小計[^\d\-\n]{{0,10}}?({AMT})(?!-?\d)")
 INSTALLMENT = re.compile(r"(\d{1,2})\s*[/-]\s*(\d{1,2})\s*期|分\s*(\d{1,2})\s*期第\s*(\d{1,2})\s*期")
 FILENAME_YM = re.compile(r"(?<!\d)(?:(20\d{2})[-_]?(0[1-9]|1[0-2])|(1\d{2})[-_]?(0[1-9]|1[0-2]))(?!\d)")
 
+SECTION_CURRENCY = {"臺幣": "TWD", "台幣": "TWD", "新臺幣": "TWD", "美元": "USD", "日圓": "JPY", "日幣": "JPY"}
 SUMMARY_WORDS = ("本期", "應繳", "上期", "前期", "合計", "小計", "總計", "最低")
 PAYMENT_WORDS = ("繳款", "還款", "感謝您", "扣繳", "自動扣款", "轉帳", "自扣")
 NOT_PAYMENT_WORDS = ("回饋",)     # 聯邦 "生活代扣繳回饋 -41" is cash back
@@ -93,6 +96,7 @@ class Transaction:
     foreign_amount: str
     kind: str          # purchase / refund / fee / payment
     installment: str
+    billed_currency: str = "TWD"   # the currency `amount` is in: 永豐 has a separate USD account
 
     @classmethod
     def columns(cls):
@@ -171,6 +175,10 @@ def _table_cells(text):
     cells = {}
     lines = text.splitlines()
     for head, row in zip(lines, lines[1:]):
+        # 永豐: "幣別 上期應繳總金額 ..." over "臺幣 23,518 ...": drop the currency column
+        cur = re.match(r"\s*(臺幣|台幣|新臺幣)\s+", row)
+        if cur and head.split()[:1] == ["幣別"]:
+            head, row = head.split(None, 1)[1], row[cur.end():]
         if re.search(r"\d", head) or not _VALUES_ROW.match(row):
             continue
         # 華南: "上期應繳總額 - 繳款金額 - ... = 本期應繳總額": the operators are not columns
@@ -223,11 +231,11 @@ def find_total(text: str, txns=()) -> float | None:
         if prev is None:
             candidates.append(due)
         else:
-            payments = sum(t.amount for t in txns if t.kind == "payment")
+            payments = sum(t.amount for t in txns if t.kind == "payment" and t.billed_currency == "TWD")
             candidates.append(round(due - prev - payments, 2))
     if not candidates:
         return None
-    parsed = sum(t.amount for t in txns if t.kind != "payment")
+    parsed = sum(t.amount for t in txns if t.kind != "payment" and t.billed_currency == "TWD")
     return next((c for c in candidates if abs(parsed - c) <= 1), candidates[0])
 
 
@@ -281,6 +289,7 @@ class GenericParser:
         lines = text.splitlines()
         prev_text = ""            # last plain text line: may be the top of a split description
         post_first = bool(re.search(r"入帳日\s+消費日", text))    # 聯邦, 彰化: posting date first
+        billed = "TWD"            # 永豐 lists its USD account under a "美元" heading
         i = 0
         while i < len(lines):
             line = lines[i]
@@ -289,6 +298,8 @@ class GenericParser:
             bare = bool(m)
             m = m or TXN_LINE.match(line)
             if not m:
+                if line.strip() in SECTION_CURRENCY:
+                    billed = SECTION_CURRENCY[line.strip()]
                 c = CARD_LINE.search(line)
                 if c and ("卡" in line or re.search(r"[Xx*]{4}", line)):
                     card = next(g for g in c.groups() if g)
@@ -351,10 +362,11 @@ class GenericParser:
                 post_date=d2.isoformat() if d2 else "",
                 description=redact(desc, words),
                 amount=amount,
-                currency=m.group("cur") or m.group("cur2") or "TWD",
+                currency=m.group("cur") or m.group("cur2") or billed,
                 foreign_amount=m.group("famt") or m.group("famt2") or "",
                 kind=kind,
-                installment="{}/{}期".format(*[g for g in inst.groups() if g]) if inst else "",   # "期" keeps Excel from making it a date
+                installment="{}/{}期".format(*[g for g in inst.groups() if g]) if inst else "",
+                billed_currency=billed,   # "期" keeps Excel from making it a date
             ))
         return txns
 
@@ -377,7 +389,7 @@ def parse_statement(text, *, bank, source_file, words=(), filename=None):
 
 def reconcile(txns, total):
     """Compare parsed new charges (everything except payments) with the statement total."""
-    parsed = round(sum(t.amount for t in txns if t.kind != "payment"), 2)
+    parsed = round(sum(t.amount for t in txns if t.kind != "payment" and t.billed_currency == "TWD"), 2)
     if not txns:
         return "NO_TXN", parsed
     if total is None:

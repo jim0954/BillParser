@@ -111,6 +111,18 @@ class RecurringTest(unittest.TestCase):
         ]
         self.assertEqual(analyze(rows, [])["每月消費"], [("2024-01", 100.0)])
 
+    def test_usd_account_not_added_to_twd(self):
+        from billtool.analyze import format_report
+        rows = [
+            {"description": "A", "amount": 100.0, "date": date(2024, 1, 1), "kind": "purchase",
+             "bank": "b", "card_last4": "1", "currency": "TWD", "installment": "", "billed_currency": "TWD"},
+            {"description": "TAOBAO", "amount": 86.27, "date": date(2024, 1, 2), "kind": "purchase",
+             "bank": "b", "card_last4": "2", "currency": "TWD", "installment": "", "billed_currency": "USD"},
+        ]
+        res = analyze(rows, [])
+        self.assertEqual(res["每月消費"], [("2024-01", 100.0)])
+        self.assertIn("86.27 USD", format_report(res))
+
 
 class RedactNamesTest(unittest.TestCase):
     def test_names_and_bank_masked_numbers(self):
@@ -127,6 +139,12 @@ class RedactNamesTest(unittest.TestCase):
         from billtool.redact import redact_page
         out = redact_page("王小明 君\n繳款人\n王小明\n王Ｏ明\n親愛的小明卡友\n電話為02-234XX8X8")
         for leak in ("小明", "王", "234"):
+            self.assertNotIn(leak, out)
+
+    def test_star_masked_name_and_phone_tail(self):
+        from billtool.redact import redact_page
+        out = redact_page("王＊明 先生啟\n王＊明\n手機後五碼為12345")
+        for leak in ("王", "明", "12345"):
             self.assertNotIn(leak, out)
 
     def test_keeps_cards_and_amounts(self):
@@ -487,6 +505,33 @@ JCB晶緻正卡末４碼1111
             ("刷卡金入帳-JCB悠遊卡回饋", "2026-05-18", -50),
             ("悠遊卡自動加值-全家便利商店", "2026-04-23", 500)])
         self.assertEqual(reconcile(txns, total), ("OK", 450))
+
+    # 永豐: currency column in the summary table, a separate USD account, JPY after a date.
+    SINOPAC_USD = """您的結帳日2026/01/25 您的繳款截止日2026/02/09
+幣別 上期應繳總金額 - 已繳款金額（註一） + 本期新增款項 + 循環利息 + 違約金 = 本期應繳總金額 本期最低應繳金額
+臺幣 1,000 990 1,500 0 0 1,510 1,000
+美元 26.07 26.07 228.30 0.00 0.00 228.30 25.86
+臺幣
+01/08 01/08 永豐自扣已入帳，謝謝！ -990
+02/25 03/03 6403 REKU OKINAWA CHATAN SPA 1,000 02/25 JPY5,000.000
+02/25 03/03 6403 連加＊欣樂早午餐 500
+您的正卡，本期應繳金額合計 1,510
+美元
+01/08 01/08 永豐自扣已入帳，謝謝！ -26.07
+12/26 01/02 6500 TAOBAO 125 LONDON WAGB 86.27 12/25 GB TWD 2,707.00
+12/26 01/02 6500 TAOBAO 1 國外交易服務費 1.29
+您的正卡，本期應繳金額合計 228.30
+"""
+
+    def test_sinopac_usd_account(self):
+        txns, d, total, _ = parse_statement(self.SINOPAC_USD, bank="永豐", source_file="x.pdf")
+        jp = txns[1]
+        self.assertEqual((jp.amount, jp.currency, jp.foreign_amount), (1000, "JPY", "5,000.000"))
+        self.assertEqual(txns[2].description, "連加*欣樂早午餐")             # "*" is not a masked name
+        usd = [t for t in txns if t.billed_currency == "USD"]
+        self.assertEqual([(t.amount, t.currency) for t in usd],
+                         [(-26.07, "USD"), (86.27, "TWD"), (1.29, "USD")])
+        self.assertEqual(reconcile(txns, total), ("OK", 1500))     # USD lines not added to TWD
 
     def test_long_numbers_are_not_amounts(self):
         txns = parse_statement("帳單結帳日 113/01/20\n01/05 01/05 停車費 1816330000000\n01/06 01/06 超商 120",

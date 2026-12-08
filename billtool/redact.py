@@ -29,7 +29,8 @@ _RULES = [
 # Names next to a title or greeting ("王小明 先生", "親愛的小明卡友"), and names the bank
 # already half-masked ("王○明").
 _NAMES = [
-    re.compile(r"[\u4e00-\u9fff]{2,4}(?=\s*(?:先生|小姐|女士|君)(?![\u4e00-\u9fff]))"),
+    re.compile(r"[\u4e00-\u9fff][\u4e00-\u9fff○〇◯ＯO＊*]{1,3}(?=\s*(?:先生|小姐|女士|君(?![\u4e00-\u9fff])))"),
+    re.compile(r"(?<=手機後五碼為)\d{5}"),                     # 星展 "手機後五碼為12345"
     re.compile(r"(?<=親愛的)[\u4e00-\u9fff]{1,4}?(?=卡友|貴賓|會員)"),
     re.compile(r"[\u4e00-\u9fff][○〇◯ＯO][\u4e00-\u9fff]{1,2}"),
 ]

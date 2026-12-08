@@ -96,8 +96,10 @@ def find_recurring(spend, min_months=3, max_ratio=1.25):
 
 
 def analyze(rows, rules):
-    spend = [r for r in rows if r["kind"] != "payment"]
-    for r in spend:
+    # Only amounts billed in TWD are added up; 永豐's USD account is listed on its own.
+    other = [r for r in rows if r["kind"] != "payment" and (r.get("billed_currency") or "TWD") != "TWD"]
+    spend = [r for r in rows if r["kind"] != "payment" and (r.get("billed_currency") or "TWD") == "TWD"]
+    for r in spend + other:
         r["category"] = categorize(r["description"], rules)
 
     by_month = defaultdict(float)
@@ -125,7 +127,8 @@ def analyze(rows, rules):
         "固定扣繳候選": find_recurring([r for r in spend if r["kind"] == "purchase"]),
         "外幣消費": [r for r in spend if r["currency"] != "TWD"],
         "分期": [r for r in spend if r["installment"]],
-        "_categorized": spend,
+        "外幣帳戶": other,
+        "_categorized": spend + other,
     }
 
 
@@ -147,6 +150,11 @@ def format_report(res) -> str:
         lines.append(f"  {r['merchant']:<24}{_fmt(r['avg_amount'])}  {r['months']} 個月  最近 {r['last_date']}")
     fx = res["外幣消費"]
     lines.append(f"\n== 外幣消費：{len(fx)} 筆，合計 {sum(r['amount'] for r in fx):,.0f} TWD ==")
+    by_cur = defaultdict(float)
+    for r in res.get("外幣帳戶", []):
+        by_cur[r["billed_currency"]] += r["amount"]
+    for cur, amt in sorted(by_cur.items()):
+        lines.append(f"== 外幣帳戶入帳（未計入上面的台幣統計）：{amt:,.2f} {cur} ==")
     lines.append(f"== 分期：{len(res['分期'])} 筆 ==")
     return "\n".join(lines)
 
