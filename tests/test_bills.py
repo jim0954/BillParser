@@ -225,6 +225,88 @@ class BankLayoutTest(unittest.TestCase):
         self.assertEqual(merchant_key(txns[1].description), "全聯商城APP")      # location dropped
         self.assertEqual(reconcile(txns, total), ("OK", 800))
 
+    SINOPAC = """消費日 入帳 卡號 帳單說明 臺幣金額 外幣 外幣 總費用 分期未到期
+起息日 末四碼 折算日 金額 年百分率 金額
+09/07 09/07 永豐自扣已入帳，謝謝！ -20,000
+09/01 09/01 1111 大戶 PL 消費回饋入帳戶－任務 100 元 0
+09/05 09/08 1111 GOOGLE *YouTubePremium SINGAPORE SG 200
+09/05 09/08 1111 GOOGLE *YouTubePremium 國外交易服務費 3
+09/19 09/23 2222 24-13 期：中華電信股份有限公司 12345678 500 6,000
+08/20 08/25 2222 A- Ｌａｌａｐｏｒｔ 南港 1,000
+09/01 09/04 2222 A- TAOBAO 125 LONDON WAGB 300
+04/22 09/11 3333 6-5 期：１１５牌照稅 123456789012 1,500 1,500
+09/01 09/01 4444 保倍卡保費現金回饋 -100
+09/01 09/01 5555 三井卡特選通路加碼 -5
+您的正卡，本期應繳金額合計 3,398
+本期帳單應繳總金額扣除最低應繳金額後為2,800元
+"""
+
+    ESUN = """消費日 入帳日 消費明細 消費地 外幣折算日 幣別 金額 繳款幣別 金額 行動支付
+上期應繳金額： TWD 1,000
+10/12 感謝您辦理自動轉帳繳款！ TWD -1,000
+本期回饋／費用明細：
+10/21 10/21 ＪＣＢ悠遊卡加值回饋金 TWD -50
+本期消費明細：
+卡號：3566-XXXX-XXXX-1111（晶緻卡－正卡）
+09/15 09/29 ｅＴａｇ臨時停車－高雄市停管中心2833-H6 TWD 20
+09/26 10/02 悠遊卡自動加值金額─全聯福利中心 TWD 500
+卡號：5589-XXXX-XXXX-2222（UBear卡－正卡）
+09/29 10/01 ANTHROPIC* CLAUDE SUB US SAN FRANCISCO 10/01 退貨 USD -1.00 TWD -32
+本期合計： TWD 438
+本期應繳總金額： TWD 438
+"""
+
+    TAISHIN = """消費日 入帳起息日 消費明細 新臺幣金額 外幣折算日 消費地 幣別 外幣金額
+115/10/12 115/10/12 台新銀行帳戶自動轉帳扣繳台新信用 -400
+卡款
+Richart卡(原@GoGo悠遊御璽) (卡號末四碼:1111)
+115/09/27 115/09/30 樂購蝦皮－聯強國際股份有限公司 10,000 TW
+TAIPEI
+115/09/28 115/09/30 樂購蝦皮－蝦皮直營生活超市TAIPEI 400 TW
+115/09/30 115/10/01 樂購蝦皮－聯強國際股份有限公司 -10,000 TW
+TAIPEI
+115/10/04 115/10/06 ANTHROPIC* CLAUDE SUBO0880 637 1005 US USD 20.00
+ANTHRO
+115/10/04 115/10/06 國外交易服務費－637.00 9
+街口商務卡 (卡號末四碼:2222)
+115/09/24 115/09/29 街口電支－台灣電力股份有限公司 1,000 TW
+TAIPEI
+本期新增款項 2,046
+"""
+
+    def test_sinopac(self):
+        txns, _, total, _ = parse_statement(self.SINOPAC, bank="永豐",
+                                            source_file="2026-09-24_永豐銀行信用卡帳單.pdf")
+        by = {t.description: t for t in txns}
+        self.assertEqual(by["永豐自扣已入帳,謝謝!"].kind, "payment")
+        tel = by["24-13 期:中華電信股份有限公司 12345678"]
+        self.assertEqual((tel.amount, tel.card_last4, tel.installment), (500, "2222", "24/13"))
+        self.assertEqual(by["6-5 期:115牌照稅 [REDACTED]"].amount, 1500)
+        self.assertEqual(by["6-5 期:115牌照稅 [REDACTED]"].txn_date, "2026-04-22")
+        self.assertEqual(by["A- TAOBAO 125 LONDON WAGB"].amount, 300)
+        self.assertEqual(by["GOOGLE *YouTubePremium 國外交易服務費"].kind, "fee")
+        self.assertFalse([t for t in txns if t.amount == 0], "zero-amount notices are skipped")
+        self.assertEqual(reconcile(txns, total), ("OK", 3398))
+
+    def test_esun(self):
+        txns, _, total, _ = parse_statement(self.ESUN, bank="玉山", source_file="2026-10-23_ESUN.pdf")
+        self.assertEqual(txns[0].kind, "payment")
+        refund = [t for t in txns if t.description.startswith("ANTHROPIC")][0]
+        self.assertEqual((refund.amount, refund.currency, refund.foreign_amount, refund.card_last4),
+                         (-32, "USD", "-1.00", "2222"))
+        self.assertNotIn("TWD", " ".join(t.description for t in txns))
+        self.assertEqual(reconcile(txns, total), ("OK", 438))
+
+    def test_taishin(self):
+        txns, _, total, _ = parse_statement(self.TAISHIN, bank="台新", source_file="2026-10-29_TSB.pdf")
+        self.assertEqual(len(txns), 7)
+        self.assertEqual(txns[0].kind, "payment")
+        fx = [t for t in txns if t.description.startswith("ANTHROPIC")][0]
+        self.assertEqual((fx.amount, fx.currency, fx.foreign_amount, fx.card_last4), (637, "USD", "20.00", "1111"))
+        self.assertEqual(txns[-1].card_last4, "2222")
+        self.assertEqual(txns[1].txn_date, "2026-09-27")
+        self.assertEqual(reconcile(txns, total), ("OK", 2046))
+
     def test_positive_auto_debit_is_a_purchase(self):
         t = parse_statement("帳單結帳日 113/01/20\n01/05 01/05 電信費自動扣繳 699",
                             bank="b", source_file="f")[0][0]
