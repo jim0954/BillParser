@@ -65,7 +65,7 @@ python bills.py dump      # 輸出打碼後的頁面文字 → output/dump/（�
 `extract` 會把解析出的「新增款項」加總（不含繳款），和帳單上的「本期新增款項」比對，結果寫在 `output/statements.csv`：
 
 | status | 意義 |
-|---|---|
+| `OK` | 加總吻合（誤差 ≤ 1 元）。檔名含 PaymentSlip / 繳款單的繳款單也是 OK，note 欄會註明 |
 | `OK` | 加總吻合（誤差 ≤ 1 元） |
 | `MISMATCH` | 有交易漏抽或多抽 |
 | `NO_TOTAL` | 找不到帳單總額欄位，無法核對 |

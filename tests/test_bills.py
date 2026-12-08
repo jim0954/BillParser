@@ -573,6 +573,22 @@ class PdfEndToEndTest(unittest.TestCase):
         with (out / "transactions.csv").open(encoding="utf-8-sig") as f:
             self.assertEqual({r["bank"] for r in csv.DictReader(f)}, {"玉山", "台新"})
 
+    def test_payment_slip_is_ok(self):
+        from billtool.runner import run_extract
+        d = self.root / "slips"
+        d.mkdir()
+        make_pdf(d / "2026-11-30_TSB_PaymentSlip_202611.pdf", "台新銀行 信用卡繳款單 應繳金額 1,000", "A123456789")
+        make_pdf(d / "2026-11-30_TSB_Creditcard_Estatement_202611.pdf", "台新銀行 版面無法辨識", "A123456789")
+        out = self.root / "out_slip"
+        res = run_extract(d, out, ["A123456789"], self.root / "none.txt", log=lambda m: None)
+        with (out / "statements.csv").open(encoding="utf-8-sig") as f:
+            rows = {r["source_file"]: (r["status"], r["note"]) for r in csv.DictReader(f)}
+        self.assertEqual(rows["2026-11-30_TSB_PaymentSlip_202611.pdf"][0], "OK")
+        self.assertTrue(rows["2026-11-30_TSB_PaymentSlip_202611.pdf"][1])
+        # A statement that yields nothing is still flagged, whatever its text says.
+        self.assertEqual(rows["2026-11-30_TSB_Creditcard_Estatement_202611.pdf"], ("NO_TXN", ""))
+        self.assertEqual([p[0] for p in res["problems"]], ["NO_TXN"])
+
     def test_bad_files_do_not_stop_batch_and_names_are_redacted(self):
         from billtool.runner import run_extract
         bills = self.root / "bills"

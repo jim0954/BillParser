@@ -3,6 +3,7 @@
 Each function reports progress through a `log(str)` callable. File names are
 redacted before they are logged or written, since bank downloads may carry an ID.
 """
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -17,7 +18,10 @@ SYNC_MARKERS = ("onedrive", "sharepoint", "dropbox", "google drive", "googledriv
                 "我的雲端硬碟", "icloud", "synologydrive", "nextcloud", "owncloud", "pcloud",
                 "megasync", "\\mega\\", "\\box\\", "/box/", "box sync")
 STATEMENT_COLUMNS = ["source_file", "bank", "parser", "statement_date", "txn_count",
-                     "parsed_sum", "statement_total", "status", "error"]
+                     "parsed_sum", "statement_total", "status", "error", "note"]
+# Payment slips are sent alongside statements and hold no transactions. Only the file
+# name decides: statements often carry a slip section, so the text cannot.
+PAYMENT_SLIP = re.compile(r"payment[\s_-]*slip|payslip|繳款單", re.IGNORECASE)
 
 
 def sync_warning(*paths: Path) -> str:
@@ -143,10 +147,14 @@ def run_extract(root: Path, out: Path, passwords, words_file: Path, log=print, d
                           "error": type(e).__name__})
             continue
         status, parsed = reconcile(txns, total)
+        note = ""
+        if status == "NO_TXN" and PAYMENT_SLIP.search(pdf.name):
+            status, note = "OK", "繳款單，不是對帳單，沒有交易"
         stmts.append({"source_file": name, "bank": bank, "parser": parser,
                       "statement_date": sdate.isoformat() if sdate else "",
                       "txn_count": len(txns), "parsed_sum": parsed,
-                      "statement_total": "" if total is None else total, "status": status})
+                      "statement_total": "" if total is None else total, "status": status,
+                      "note": note})
         all_txns.extend(txns)
     for pdf in batch.failed:
         stmts.append({"source_file": batch.name(pdf), "bank": banks.detect(pdf, root),
