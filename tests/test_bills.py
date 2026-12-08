@@ -133,6 +133,10 @@ class RedactRegressionTest(unittest.TestCase):
             digits = [tok for tok in out.split() if sum(c.isdigit() for c in tok) >= 8]
             self.assertFalse(digits, f"{name}: {out}")
 
+    def test_long_number_in_file_name(self):
+        self.assertEqual(redact("2026-08-21_X_1099013b0000001000078.pdf"), "2026-08-21_X_1099013b[REDACTED].pdf")
+        self.assertEqual(redact("1,234,567,890.50"), "1,234,567,890.50")
+
     def test_cards_keep_only_last4(self):
         self.assertEqual(redact("3712-345678-91234"), "****1234")
         self.assertEqual(redact("4311XXXXXXXX1234"), "****1234")

@@ -22,7 +22,9 @@ _RULES = [
     # Landline: (02)2345-6789, 02-23456789, 037-123456
     re.compile(r"(?<!\d)(?:\(0\d{1,3}\)\s?|0\d{1,3}-)\d{3,4}-?\d{3,4}(?!\d)"),
     re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"),                                    # email
-    re.compile(r"(?<![\d,.])\d{10,}(?![\d,.])"),                                    # long numbers, any length
+    # Long numbers, any length. A dot only blocks the match when it is a decimal point
+    # ("12345678901.5"), not when it ends a file name ("...0000001000078.pdf").
+    re.compile(r"(?<![\d,])(?<!\d\.)\d{10,}(?![\d,])(?!\.\d)"),
 ]
 # Hyphenated account numbers such as 012-345-678901: masked when they hold >= 10 digits.
 _HYPHEN_NUMBER = re.compile(r"(?<![\w-])\d{2,}(?:-\d{2,}){1,4}(?![\w-])")
