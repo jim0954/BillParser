@@ -66,12 +66,14 @@ python bills.py dump      # 輸出打碼後的頁面文字 → output/dump/（�
 `extract` 會把解析出的「新增款項」加總（不含繳款），和帳單上的「本期新增款項」比對，結果寫在 `output/statements.csv`：
 
 | status | 意義 |
+|---|---|
 | `OK` | 加總吻合（誤差 ≤ 1 元）。檔名含 PaymentSlip / 繳款單的繳款單也是 OK，note 欄會註明 |
-| `OK` | 加總吻合（誤差 ≤ 1 元） |
 | `MISMATCH` | 有交易漏抽或多抽 |
 | `NO_TOTAL` | 找不到帳單總額欄位，無法核對 |
 | `NO_TXN` | 一筆交易都沒抽到，版面不支援 |
 | `DECRYPT_FAIL` | 所有候選密碼都打不開 |
+
+`statement_total` 是「本期新增款項」，不是要繳的錢。帳單上的前期應繳和本期應繳另外列在 `previous_balance`、`amount_due` 兩欄：上期沒繳完的錢會滾進本期應繳，所以 `amount_due` 可能比 `statement_total` 大（例：前期 253 未扣款 + 本期新增 408 = 本期應繳 661）。要和自己記的「每月繳多少」對照，請看 `amount_due`。
 
 非 `OK` 的帳單，請在視窗版勾選「同時輸出版面文字」再執行一次（命令列版執行 `dump`），打開 `output/dump/` 下對應的 txt 檢查版面，再把**已手動確認無個資**的交易明細片段提供給開發者，新增該銀行的專屬解析器（`billtool/parse.py` 的 `PARSERS`）。
 

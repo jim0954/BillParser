@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import banks
 from .fileio import write_csv, write_text_atomic
-from .parse import Transaction, parse_statement, reconcile
+from .parse import Transaction, find_balances, parse_statement, reconcile
 from .pdfio import DecryptError, PasswordBook, find_pdfs, read_pdf
 from .redact import load_words, redact, redact_page
 
@@ -18,7 +18,8 @@ SYNC_MARKERS = ("onedrive", "sharepoint", "dropbox", "google drive", "googledriv
                 "我的雲端硬碟", "icloud", "synologydrive", "nextcloud", "owncloud", "pcloud",
                 "megasync", "\\mega\\", "\\box\\", "/box/", "box sync")
 STATEMENT_COLUMNS = ["source_file", "bank", "parser", "statement_date", "txn_count",
-                     "parsed_sum", "statement_total", "status", "error", "note"]
+                     "parsed_sum", "statement_total", "status", "previous_balance", "amount_due",
+                     "error", "note"]
 # Payment slips are sent alongside statements and hold no transactions. Only the file
 # name decides: statements often carry a slip section, so the text cannot.
 PAYMENT_SLIP = re.compile(r"payment[\s_-]*slip|payslip|繳款單|繳款聯", re.IGNORECASE)
@@ -142,6 +143,7 @@ def run_extract(root: Path, out: Path, passwords, words_file: Path, log=print, d
             txns, sdate, total, parser = parse_statement(
                 "\n".join(texts), bank=bank,
                 source_file=name, words=batch.words, filename=pdf.name)
+            prev, due = find_balances("\n".join(texts))
         except Exception as e:  # a parser bug must not lose the other statements
             stmts.append({"source_file": name, "bank": bank, "status": "PARSE_ERROR",
                           "error": type(e).__name__})
@@ -154,7 +156,8 @@ def run_extract(root: Path, out: Path, passwords, words_file: Path, log=print, d
                       "statement_date": sdate.isoformat() if sdate else "",
                       "txn_count": len(txns), "parsed_sum": parsed,
                       "statement_total": "" if total is None else total, "status": status,
-                      "note": note})
+                      "previous_balance": "" if prev is None else prev,
+                      "amount_due": "" if due is None else due, "note": note})
         all_txns.extend(txns)
     for pdf in batch.failed:
         stmts.append({"source_file": batch.name(pdf), "bank": banks.detect(pdf, root),

@@ -248,6 +248,20 @@ def find_total(text: str, txns=()) -> float | None:
     return next((c for c in candidates if abs(parsed - c) <= 1), candidates[0])
 
 
+def find_balances(text: str) -> tuple[float | None, float | None]:
+    """(previous balance, amount due) as the statement states them; None when not found.
+
+    The amount due is what the bank asks for this month: new charges plus whatever
+    of the previous balance was not paid (富邦 2026/6: 253 unpaid + 408 new = 661).
+    """
+    cells = _table_cells(text)
+    due = _amount(DUE, DUE_LABELS, text, cells)
+    grand = GRAND_TOTAL.search(text)
+    if due is None and grand:     # 聯邦's "總計" runs from 上期金額 down to the last charge
+        due = parse_amount(grand.group(1))
+    return _amount(PREVIOUS, PREVIOUS_LABELS, text, cells), due
+
+
 def classify(desc: str, amount: float) -> str:
     """Fees first ("繳款手續費" is a fee). The sign is never changed: refunds are negative.
 

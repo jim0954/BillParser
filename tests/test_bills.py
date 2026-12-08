@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from billtool.analyze import analyze, find_recurring
-from billtool.parse import (find_statement_date, find_total, parse_amount, parse_statement,
+from billtool.parse import (find_balances, find_statement_date, find_total, parse_amount, parse_statement,
                             reconcile, to_date)
 from billtool.pdfio import DecryptError, PasswordBook, read_pdf
 from billtool.redact import redact, redact_page
@@ -518,6 +518,14 @@ JCB晶緻正卡末４碼1111
             ("刷卡金入帳-JCB悠遊卡回饋", "2026-05-18", -50),
             ("悠遊卡自動加值-全家便利商店", "2026-04-23", 500)])
         self.assertEqual(reconcile(txns, total), ("OK", 450))
+        # statements.csv also lists what the bank asks for, which includes the old balance
+        self.assertEqual(find_balances(self.FUBON), (-200, 250))
+
+    def test_balances(self):
+        self.assertEqual(find_balances(self.HNCB), (1000, 1450))
+        self.assertEqual(find_balances(self.SINOPAC_USD), (1000, 1510))   # TWD row, not USD
+        self.assertEqual(find_balances(self.UBOT), (9000, 2953))
+        self.assertEqual(find_balances("沒有金額"), (None, None))
 
     # 永豐: currency column in the summary table, a separate USD account, JPY after a date.
     SINOPAC_USD = """您的結帳日2026/01/25 您的繳款截止日2026/02/09
