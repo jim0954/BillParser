@@ -84,6 +84,17 @@ def _mask_masked_number(m):
     return MASK if hidden and sum(c.isdigit() for c in t) >= 5 else t
 
 
+# License plates: letters and digits joined by a hyphen ("ABC-1234", "1234-AB", "2833-H6").
+# Only the last 2 characters stay, so two cars can still be told apart: "****-H6".
+_PLATE = re.compile(r"(?<![A-Za-z0-9-])(?=[A-Za-z0-9-]*[A-Za-z])(?=[A-Za-z0-9-]*\d)"
+                    r"[A-Za-z0-9]{2,4}-[A-Za-z0-9]{2,4}(?![A-Za-z0-9-])")
+
+
+def _mask_plate(m):
+    t = m.group(0)
+    return re.sub(r"[A-Za-z0-9]", "*", t[:-2]) + t[-2:]
+
+
 def redact(text: str, words=()):
     """Mask IDs, phones, emails, account numbers and custom words. Cards keep last 4 digits."""
     for card in _CARDS:
@@ -92,6 +103,7 @@ def redact(text: str, words=()):
         text = rule.sub(MASK, text)
     text = _HYPHEN_NUMBER.sub(_mask_hyphen_number, text)
     text = _MASKED_NUMBER.sub(_mask_masked_number, text)
+    text = _PLATE.sub(_mask_plate, text)
     for rule in _NAMES:
         text = rule.sub(MASK, text)
     for pat in _word_patterns(tuple(words)):

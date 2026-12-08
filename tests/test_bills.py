@@ -154,6 +154,12 @@ class RedactNamesTest(unittest.TestCase):
             self.assertNotIn(leak, out)
         self.assertIn("親愛的客戶您好", out)
 
+    def test_license_plates_keep_last_two(self):
+        self.assertEqual(redact("ｅＴａｇ臨時停車－停管中心2833-H6 TWD 20".replace("ｅＴａｇ", "eTag")),
+                         "eTag臨時停車－停管中心****-H6 TWD 20")
+        self.assertEqual(redact("115年全期養管費 AWE-7252 05/06 1,030"), "115年全期養管費 ***-**52 05/06 1,030")
+        self.assertEqual(redact("A- 四十張加油站 699 COVID-19"), "A- 四十張加油站 699 COVID-19")
+
     def test_keeps_cards_and_amounts(self):
         self.assertEqual(redact("My樂現金回饋卡****1111 287.00 親愛的客戶您好"),
                          "My樂現金回饋卡****1111 287.00 親愛的客戶您好")
