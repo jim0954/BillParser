@@ -26,6 +26,16 @@ _RULES = [
     # ("12345678901.5"), not when it ends a file name ("...0000001000078.pdf").
     re.compile(r"(?<![\d,])(?<!\d\.)\d{10,}(?![\d,])(?!\.\d)"),
 ]
+# Names next to a title or greeting ("王小明 先生", "親愛的小明卡友"), and names the bank
+# already half-masked ("王○明").
+_NAMES = [
+    re.compile(r"[\u4e00-\u9fff]{2,4}(?=\s*(?:先生|小姐|女士))"),
+    re.compile(r"(?<=親愛的)[\u4e00-\u9fff]{1,4}?(?=卡友|貴賓|會員)"),
+    re.compile(r"[\u4e00-\u9fff][○〇◯][\u4e00-\u9fff]{1,2}"),
+]
+# Numbers the bank partly masked ("1680-18-***989-47", "16801xx0898x47", "(091215****)"):
+# the visible digits still identify the account or phone.
+_MASKED_NUMBER = re.compile(r"(?<![\w*-])[\dXx*][\dXx*-]{6,}[\dXx*](?![\w*-])")
 # Hyphenated account numbers such as 012-345-678901: masked when they hold >= 10 digits.
 _HYPHEN_NUMBER = re.compile(r"(?<![\w-])\d{2,}(?:-\d{2,}){1,4}(?![\w-])")
 
@@ -60,6 +70,12 @@ def _mask_hyphen_number(m):
     return MASK if sum(c.isdigit() for c in m.group(0)) >= 10 else m.group(0)
 
 
+def _mask_masked_number(m):
+    t = m.group(0)
+    hidden = sum(c in "Xx*" for c in t)
+    return MASK if hidden and sum(c.isdigit() for c in t) >= 5 else t
+
+
 def redact(text: str, words=()):
     """Mask IDs, phones, emails, account numbers and custom words. Cards keep last 4 digits."""
     for card in _CARDS:
@@ -67,6 +83,9 @@ def redact(text: str, words=()):
     for rule in _RULES:
         text = rule.sub(MASK, text)
     text = _HYPHEN_NUMBER.sub(_mask_hyphen_number, text)
+    text = _MASKED_NUMBER.sub(_mask_masked_number, text)
+    for rule in _NAMES:
+        text = rule.sub(MASK, text)
     for pat in _word_patterns(tuple(words)):
         text = pat.sub(MASK, text)
     return text

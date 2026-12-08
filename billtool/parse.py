@@ -27,8 +27,12 @@ CURRENCIES = ("USD|JPY|EUR|GBP|HKD|CNY|RMB|KRW|SGD|AUD|CAD|NZD|THB|MYR|PHP|IDR|V
 _TXN_HEAD = rf"^\s*(?P<d1>{DATE})\s+(?:(?P<d2>{DATE})\s+)?(?:(?P<card>\d{{4}})\s+(?=\S))?"
 _TXN_TAIL = (
     rf"(?:(?P<cur>{CURRENCIES})\s+(?P<famt>{AMT})\s+)?(?:(?:TWD|NTD|NT\$)\s*)?(?P<amt>{AMT})"
-    rf"(?:\s+(?P<amt2>{AMT})(?!\s+[A-Z]{{2}}\b))?"
-    rf"(?:\s+(?:\d{{4}}\s+)?[A-Z]{{2}}(?:\s+(?P<cur2>{CURRENCIES})\s+(?P<famt2>{AMT}))?)?\s*$"
+    # A bare 4-digit number at the end (or before the location) is not a second amount:
+    # 中信 prints the card's last 4 there ("999 6596", "214 6860 TW"), 台新 the
+    # conversion date before a foreign amount ("637 1005 US USD 20.00").
+    rf"(?:\s+(?!\d{{4}}(?:\s+[A-Z]{{2}}\b|\s*$))(?P<amt2>{AMT})(?!\s+[A-Z]{{2}}\b))?"
+    rf"(?:\s+(?P<card2>\d{{4}}))?"
+    rf"(?:\s+[A-Z]{{2}}(?:\s+(?P<cur2>{CURRENCIES})\s+(?P<famt2>{AMT}))?)?\s*$"
 )
 TXN_LINE = re.compile(_TXN_HEAD + r"(?P<desc>.+?)\s+" + _TXN_TAIL)
 # Dates and amount with no description: a multi-line description cell was split around
@@ -39,19 +43,28 @@ CARD_LINE = re.compile(
     r"|[\dXx*]{4}[- ]?[\dXx*]{6}[- ]?[\dXx*](\d{4})(?!\d)"       # AMEX 3712-XXXXXX-X1234
     r"|末[四4]碼\D{0,5}(\d{4})(?!\d)"                            # 末四碼 1234 / 末4碼 1234
     r"|[Xx*]{4,}[- ]?(\d{4})(?!\d)"                               # ****1234
+    r"|[正附]卡\s*(\d{4})\s*$"                                    # 聯邦: "...鈦商卡-正卡 8800"
 )
 STMT_DATE = re.compile(rf"(?:結帳日|帳單日)(?:期)?\s*[:：]?\s*{FULL_DATE}")
-# Same line only, and the amount must not continue as a phone number ("0800-123-456").
 def _labelled(labels):
     """Amount on the same line after a label; not the start of a phone number ("0800-123")."""
     return re.compile(rf"(?:{labels})[^\d\-\n]{{0,30}}?({AMT})(?!-?\d)")
 
 
 # New charges this period (what parsed purchases + fees + refunds should add up to).
-TOTAL = _labelled("本期新增款項|本期新增消費|本期消費金額|本期新增金額|本期合計")
+TOTAL_LABELS = "本期新增款項|本期新增消費|本期消費金額|本期新增金額|本期合計"
 # Amount due = previous balance + payments (negative) + new charges.
-DUE = _labelled("本期應繳金額合計|本期應繳總金額|本期應繳總額|本期應繳金額")
-PREVIOUS = _labelled("上期應繳金額|上期應繳總額|前期應繳金額|上期帳單金額")
+DUE_LABELS = "本期應繳金額合計|本期應繳總金額|本期應繳總額|本期應繳金額"
+PREVIOUS_LABELS = "上期應繳金額|上期應繳總額|前期應繳金額|上期帳單金額"
+TOTAL, DUE, PREVIOUS = (_labelled(x) for x in (TOTAL_LABELS, DUE_LABELS, PREVIOUS_LABELS))
+# 聯邦: the transaction list ends with "總計 4,174" on its own line.
+GRAND_TOTAL = re.compile(rf"^\s*總計\s+({AMT})\s*$", re.M)
+# 中信: the summary row, whose labels are images: statement date, then the balances,
+# ending with the new charges "+2,227".
+SUMMARY_ROW = re.compile(rf"^\s*(\d{{3,4}})/(\d{{1,2}})/(\d{{1,2}})(?:\s+[+-]?(?:{AMT})){{3,}}\s+\+({AMT})\s*$", re.M)
+# A row of numbers under a row of labels (彰化: "上期應繳總額 上期繳款金額 ..." / "755 - 755 ...").
+_VALUES_ROW = re.compile(r"^[\s\d,.%=+\-]*\d[\s\d,.%=+\-]*$")
+_TABLE_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?%?")
 # Banks without one overall total print a subtotal per card (星展: "...新增消費小計 435").
 SUBTOTAL = re.compile(rf"新增消費小計[^\d\-\n]{{0,10}}?({AMT})(?!-?\d)")
 INSTALLMENT = re.compile(r"(\d{1,2})\s*[/-]\s*(\d{1,2})\s*期")   # 02/12期, 24-13 期
@@ -59,6 +72,7 @@ FILENAME_YM = re.compile(r"(?<!\d)(?:(20\d{2})[-_]?(0[1-9]|1[0-2])|(1\d{2})[-_]?
 
 SUMMARY_WORDS = ("本期", "應繳", "上期", "前期", "合計", "小計", "總計", "最低")
 PAYMENT_WORDS = ("繳款", "還款", "感謝您", "扣繳", "自動扣款", "轉帳", "自扣")
+NOT_PAYMENT_WORDS = ("回饋",)     # 聯邦 "生活代扣繳回饋 -41" is cash back
 FEE_WORDS = ("利息", "手續費", "服務費", "年費", "違約金", "循環")
 
 
@@ -120,6 +134,12 @@ def find_statement_date(text: str, filename: str) -> date | None:
             return date(_year(m.group(1)), int(m.group(2)), int(m.group(3)))
         except ValueError:
             pass
+    found = _table_date(text) or SUMMARY_ROW.search(text)
+    if found:
+        try:
+            return date(_year(found.group(1)), int(found.group(2)), int(found.group(3)))
+        except ValueError:
+            pass
     m = FILENAME_YM.search(filename)
     if m:
         y, mo = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
@@ -128,28 +148,78 @@ def find_statement_date(text: str, filename: str) -> date | None:
     return None
 
 
+def _table_date(text):
+    """彰化: "結帳日 繳款截止日" with the dates within the next few lines."""
+    lines = text.splitlines()
+    for k, head in enumerate(lines):
+        if "結帳日" in head and not re.search(r"\d", head):
+            idx = next((j for j, n in enumerate(head.split()) if "結帳日" in n), 0)
+            for row in lines[k + 1:k + 4]:
+                dates = list(re.finditer(FULL_DATE, row))
+                if dates:
+                    return dates[idx] if idx < len(dates) else dates[0]
+    return None
+
+
+def _table_cells(text):
+    """{label: amount} from label rows followed by a row of as many numbers."""
+    cells = {}
+    lines = text.splitlines()
+    for head, row in zip(lines, lines[1:]):
+        if re.search(r"\d", head) or not _VALUES_ROW.match(row):
+            continue
+        names, values = head.split(), _TABLE_NUMBER.findall(row)
+        if len(names) == len(values):
+            for n, v in zip(names, values):
+                if not v.endswith("%"):
+                    cells.setdefault(n, parse_amount(v))
+    return cells
+
+
+def _amount(pattern, labels, text, cells):
+    m = pattern.search(text)
+    if m:
+        return parse_amount(m.group(1))
+    return next((v for n, v in cells.items() if re.match(labels, n)), None)
+
+
 def find_total(text: str, txns=()) -> float | None:
     """The new charges this statement says it has, for reconciliation.
 
+    Every way the statement states its total is a candidate:
     1. An explicit new-charges total (本期新增款項, 本期合計, ...).
-    2. The sum of per-card subtotals (星展 新增消費小計).
+    2. 中信's summary row, 星展's per-card subtotals, 聯邦's "總計".
     3. Amount due minus previous balance minus payments; without a previous balance
        the bill is assumed paid in full, so amount due = new charges (永豐).
+    The first candidate the parsed transactions add up to is returned, else the first:
+    彰化's 本期新增金額 counts purchases only, while its cash back is in "amount due".
     """
-    m = TOTAL.search(text)
-    if m:
-        return parse_amount(m.group(1))
+    cells = _table_cells(text)
+    candidates = []
+    total = _amount(TOTAL, TOTAL_LABELS, text, cells)
+    if total is not None:
+        candidates.append(total)
+    row = SUMMARY_ROW.search(text)
+    if row:
+        candidates.append(parse_amount(row.group(4)))
     subs = SUBTOTAL.findall(text)
     if subs:
-        return round(sum(parse_amount(a) for a in subs), 2)
-    due = DUE.search(text)
-    if not due:
+        candidates.append(round(sum(parse_amount(a) for a in subs), 2))
+    grand = GRAND_TOTAL.search(text)
+    if grand:
+        candidates.append(parse_amount(grand.group(1)))
+    due = _amount(DUE, DUE_LABELS, text, cells)
+    if due is not None:
+        prev = _amount(PREVIOUS, PREVIOUS_LABELS, text, cells)
+        if prev is None:
+            candidates.append(due)
+        else:
+            payments = sum(t.amount for t in txns if t.kind == "payment")
+            candidates.append(round(due - prev - payments, 2))
+    if not candidates:
         return None
-    prev = PREVIOUS.search(text)
-    if not prev:
-        return parse_amount(due.group(1))
-    payments = sum(t.amount for t in txns if t.kind == "payment")
-    return round(parse_amount(due.group(1)) - parse_amount(prev.group(1)) - payments, 2)
+    parsed = sum(t.amount for t in txns if t.kind != "payment")
+    return next((c for c in candidates if abs(parsed - c) <= 1), candidates[0])
 
 
 def classify(desc: str, amount: float) -> str:
@@ -160,7 +230,8 @@ def classify(desc: str, amount: float) -> str:
     """
     if any(w in desc for w in FEE_WORDS):
         return "fee"
-    if amount < 0 and any(w in desc for w in PAYMENT_WORDS):
+    if amount < 0 and any(w in desc for w in PAYMENT_WORDS) \
+            and not any(w in desc for w in NOT_PAYMENT_WORDS):
         return "payment"
     if amount < 0:
         return "refund"
@@ -194,6 +265,7 @@ class GenericParser:
         ref = stmt_date
         lines = text.splitlines()
         prev_text = ""            # last plain text line: may be the top of a split description
+        post_first = bool(re.search(r"入帳日\s+消費日", text))    # 聯邦, 彰化: posting date first
         i = 0
         while i < len(lines):
             line = lines[i]
@@ -213,15 +285,19 @@ class GenericParser:
                 continue
             desc = m.group("desc").strip()
             if bare:
+                # Both halves are needed: 中信 prints no description text at all (its
+                # Chinese is drawn as images), and the next line is an unrelated notice.
                 below = lines[i].strip() if i < len(lines) and _is_description_part(lines[i]) else ""
-                if below:
+                if prev_text and below:
                     i += 1        # consumed: it is this row's second line, not the next row's first
-                desc = _join(prev_text, below)
+                    desc = _join(prev_text, below)
             prev_text = ""
             amt_text, inst = m.group("amt"), INSTALLMENT.search(desc)
             if m.group("amt2"):
                 if inst:     # 永豐: "... 950 10,450" = amount, then installment balance left
                     pass
+                elif parse_amount(amt_text) == parse_amount(m.group("amt2")):
+                    pass     # 彰化: "TWD 287.00 287.00" = original amount, then TWD amount
                 else:        # the first number belonged to the description ("停車場 2833 20")
                     desc, amt_text = f"{desc} {amt_text}", m.group("amt2")
             if any(w in desc for w in SUMMARY_WORDS):
@@ -231,15 +307,21 @@ class GenericParser:
                 d2 = to_date(m.group("d2"), ref) if m.group("d2") else None
             except ValueError:
                 continue
+            if stmt_date and d1 > stmt_date and len(re.split(r"[/.\-]", m.group("d1"))) == 3:
+                continue         # 中信: the payment slip line "115/12/08 <account> 2,227"
+            if post_first and d2:
+                d1, d2 = d2, d1
             amount = parse_amount(amt_text)
             if amount == 0:      # notices such as "消費回饋入帳戶 0"
                 continue
             kind = classify(desc, amount)
+            if not desc and amount < 0 and not d2:
+                kind = "payment"   # 中信: "115/11/09 -4,413", one date and no text = payment
             txns.append(Transaction(
                 bank=bank,
                 source_file=source_file,
                 statement_date=stmt_date.isoformat() if stmt_date else "",
-                card_last4=m.group("card") or card,
+                card_last4=m.group("card") or (m.group("card2") if not m.group("cur2") else "") or card,
                 txn_date=d1.isoformat(),
                 post_date=d2.isoformat() if d2 else "",
                 description=redact(desc, words),

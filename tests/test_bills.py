@@ -112,6 +112,22 @@ class RecurringTest(unittest.TestCase):
         self.assertEqual(analyze(rows, [])["每月消費"], [("2024-01", 100.0)])
 
 
+class RedactNamesTest(unittest.TestCase):
+    def test_names_and_bank_masked_numbers(self):
+        cases = ["王小明 先生", "親愛的小明卡友您好", "王○明", "銀行代表:009 1234-56-***789-01",
+                 "115/12/08 12345xx6789x01 1,500", "聯絡電話為(091234****)、(02-234****)",
+                 "聯邦銀行/12340X0X4X0X"]
+        for text in cases:
+            out = redact(text)
+            self.assertIn("[REDACTED]", out, text)
+            for leak in ("小明", "王", "1234", "6789", "091234", "02-234"):
+                self.assertNotIn(leak, out, text)
+
+    def test_keeps_cards_and_amounts(self):
+        self.assertEqual(redact("My樂現金回饋卡****1111 287.00 親愛的客戶您好"),
+                         "My樂現金回饋卡****1111 287.00 親愛的客戶您好")
+
+
 class RedactRegressionTest(unittest.TestCase):
     """Leaks found in the security review (both reviewers), one assertion each."""
 
@@ -320,6 +336,77 @@ TAIPEI
         self.assertEqual((txns[1].txn_date, txns[1].post_date), ("2026-09-27", "2026-09-30"))
         self.assertEqual(txns[-1].card_last4, "0002")
         self.assertEqual(reconcile(txns, total), ("OK", 2046))
+
+    # 聯邦: posting date first, card line "...正卡 1234", "總計" closes the list.
+    UBOT = """入帳日 消費日 消費明細 結匯日 幣別 外幣金額 新臺幣金額
+上期金額 9,000
+上期付款金額已收到，謝謝！ -9,000
+想分就分專案
+11/07 07/02 １１５年全期養管費 2833-H6 05/06 1,000
+聯邦Ｍ卡一卡通鈦商卡－正卡 1111
+11/10 11/04 台灣產險－平安保險科 TW 2,000
+11/15 11/15 刷卡現金回饋－聯邦Ｍ保險加碼１０ -7
+聯邦綠卡虛擬御璽卡 －正卡 2222
+11/15 11/15 刷卡現金回饋－聯邦綠卡生活代扣繳回饋 -40
+總計 2,953
+"""
+
+    # 中信: the Chinese text is drawn as images, only numbers and Latin text come out.
+    CTBC = """115/11/22 4,000 1,500 0 4,000 0 +1,500
+115/11/09 -4,000
+115/10/27 115/10/27 CHT Y08XX42 999 1111
+115/10/27 115/10/27 CHT 2226XX18 77 1111
+115/11/07 115/11/10 362 2222 TW
+115/11/09 115/11/12 62 2222 TW
+eToro
+115/12/08 99990xx0000x00 1,500
+"""
+
+    # 彰化: labels on one row, numbers on the next; cash back is outside 本期新增金額.
+    CHB = """結帳日 繳款截止日
+您已辦理自動扣款，請勿重複繳款，
+2026/11/30 2026/12/18 請於繳款截止日前一日將款項存入。
+上期應繳總額 上期繳款金額(註) 退款及調整金額 本期新增金額
+700 - 700 - 16 + 710
+本期應繳總額 最低應繳金額 本期現金回饋 本月循環利率
+= 694 694 16 4.26%
+入帳日 消費日 消費摘要 地區 外幣折算日 簽帳金額(原幣) 新台幣金額
+11/19 11/18 ACH自動扣款 TW -700.00
+11/30 11/30 My樂卡基本現金回饋 TW -4.00
+11/30 11/30 My樂卡國內加碼回饋 TW -12.00
+Mastercard My樂現金回饋卡****1111
+11/05 11/02 台灣大哥大 TW TWD 287.00 287.00
+11/23 11/19 代繳遠傳帳單 TW TWD 423.00 423.00
+"""
+
+    def test_ubot(self):
+        txns, d, total, _ = parse_statement(self.UBOT, bank="聯邦", source_file="2026-11-24_UBOT_Estatement_11511.pdf")
+        self.assertEqual([(t.kind, t.amount, t.card_last4) for t in txns], [
+            ("purchase", 1000, ""), ("purchase", 2000, "1111"),
+            ("refund", -7, "1111"), ("refund", -40, "2222")])     # cash back, not a payment
+        self.assertEqual((txns[0].txn_date, txns[0].post_date), ("2026-07-02", "2026-11-07"))
+        self.assertEqual(reconcile(txns, total), ("OK", 2953))
+
+    def test_ctbc(self):
+        txns, d, total, _ = parse_statement(self.CTBC, bank="中國信託", source_file="CTBC_11511.pdf")
+        self.assertEqual(d.isoformat(), "2026-11-22")
+        self.assertEqual([(t.kind, t.amount, t.card_last4, t.description) for t in txns], [
+            ("payment", -4000, "", ""),
+            ("purchase", 999, "1111", "CHT Y08XX42"),
+            ("purchase", 77, "1111", "CHT [REDACTED]"),
+            ("purchase", 362, "2222", ""),
+            ("purchase", 62, "2222", ""),            # "eToro" below is a notice, not this row
+        ])                                           # payment slip line after the statement date skipped
+        self.assertEqual(reconcile(txns, total), ("OK", 1500))
+
+    def test_chb(self):
+        txns, d, total, _ = parse_statement(self.CHB, bank="彰化銀行",
+                                            source_file="2026-12-02_彰化銀行2026年11月份信用卡對帳單.pdf")
+        self.assertEqual(d.isoformat(), "2026-11-30")
+        self.assertEqual([(t.kind, t.amount) for t in txns], [
+            ("payment", -700), ("refund", -4), ("refund", -12), ("purchase", 287), ("purchase", 423)])
+        self.assertEqual(txns[3].description, "台灣大哥大 TW")
+        self.assertEqual(reconcile(txns, total), ("OK", 694))
 
     def test_positive_auto_debit_is_a_purchase(self):
         t = parse_statement("帳單結帳日 113/01/20\n01/05 01/05 電信費自動扣繳 699",
