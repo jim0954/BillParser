@@ -19,6 +19,7 @@ class PageTexts(list):
     def __init__(self, *args):
         super().__init__(*args)
         self.notes = []
+        self.words = []     # 聯徵 reports: words with positions, per page
 
 
 def _rotated(ch) -> bool:
@@ -117,6 +118,8 @@ def read_pdf(path: Path, book: PasswordBook, key=None):
                 clean, note = strip_watermark(page)
                 texts.append(clean.extract_text() or "")
                 texts.notes.append(note)
+                texts.words.append([{k: w[k] for k in ("text", "x0", "x1", "top", "bottom")}
+                                    for w in clean.extract_words()])
     joined = "\f".join(texts)
     # Image-only (scanned) PDFs have no text; fall back to bytes so they aren't all "duplicates".
     digest = hashlib.sha256(joined.encode("utf-8") if joined.strip() else data).hexdigest()

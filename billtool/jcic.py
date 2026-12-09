@@ -113,23 +113,147 @@ def _section(lines, start, end):
     return out
 
 
+# Column headers, by the word that names each column in the printed table header.
+K1_HEAD = [("issuer", "發卡機構"), ("card", "卡名"), ("issued", "發卡日期"),
+           ("stopped", "停卡日期"), ("status", "使用狀態")]
+K2_HEAD = [("date", "結帳日"), ("issuer", "發卡機構"), ("card", "卡名"), ("limit", "額度"),
+           ("due", "應付帳款"), ("unpaid", "待付款"), ("pay", "繳款狀況"), ("cash", "預借現金"),
+           ("debt", "狀態"), ("closed", "債權結案")]
+# Where a table stops: the notes under it, the page footer, the next table or section.
+# "第" alone, not 第一銀行; "表" alone or "表K2".
+_TABLE_END = re.compile(r"^(?:說明|第$|表$|表\s*K\d|[一二三四五六七八九十]、)")
+
+
+def _center(w):
+    return (w["x0"] + w["x1"]) / 2, (w["top"] + w["bottom"]) / 2
+
+
+def _join(words):
+    """Words of one cell, top to bottom: a wrapped "國泰世華商業" + "銀行" is one name."""
+    lines = []
+    for w in sorted(words, key=lambda w: (w["top"], w["x0"])):
+        if lines and abs(w["top"] - lines[-1][0]) <= 2:
+            lines[-1][1].append(w["text"])
+        else:
+            lines.append((w["top"], [w["text"]]))
+    out = ""
+    for _, parts in lines:
+        text = " ".join(parts)
+        if out and out[-1].isascii() and out[-1].isalnum() and text[0].isascii() and text[0].isalnum():
+            out += " "
+        out += text
+    return out
+
+
+def _page_table(words, head, header_word, anchor):
+    """Rows of one table on one page, read by position, or None without its header.
+
+    Every word under the header goes to the column whose header is nearest across,
+    and to the row whose anchor (a date in the `anchor` column) is nearest up or
+    down: a name wrapped onto two lines sits half above and half below its row.
+    """
+    key = next((w for w in words if w["text"] == header_word), None)
+    if key is None:
+        return None
+    band = [w for w in words if key["top"] - 40 <= w["top"] <= key["bottom"] + 2]
+    cols = {}
+    for col, name in head:
+        hit = [w for w in band if name in w["text"]]
+        if not hit:
+            return None
+        cols[col] = _center(min(hit, key=lambda w: abs(_center(w)[0] - _center(key)[0])))[0]
+    top = max(w["bottom"] for w in band if any(n in w["text"] for _, n in head))
+    order = sorted(cols, key=cols.get)
+    below = [w for w in words if w["top"] > top + 1]
+    end = min((w["top"] for w in below if _TABLE_END.match(w["text"])), default=float("inf"))
+    body = [w for w in below if w["top"] < end - 1]
+
+    def column(w):
+        x = _center(w)[0]
+        return min(order, key=lambda c: abs(cols[c] - x))
+
+    anchors = sorted((w for w in body if column(w) == anchor and re.fullmatch(ROC_DATE, w["text"])),
+                     key=lambda w: w["top"])
+    if not anchors:
+        return []
+    cells = [{c: [] for c in order} for _ in anchors]
+    for w in body:
+        y = _center(w)[1]
+        i = min(range(len(anchors)), key=lambda k: abs(_center(anchors[k])[1] - y))
+        cells[i][column(w)].append(w)
+    return [{c: _join(ws) for c, ws in row.items()} for row in cells]
+
+
+def _rows_by_position(pages, head, header_word, anchor):
+    """Rows of a table over all pages; None when no page has the table header."""
+    found, rows = False, []
+    for words in pages:
+        got = _page_table(words, head, header_word, anchor)
+        if got is not None:
+            found = True
+            rows.extend(got)
+    return rows if found else None
+
+
+def _rows_by_text(lines):
+    """The same rows from plain text, when word positions are not available."""
+    k1 = []
+    for line in _section(lines, "信用卡持卡紀錄", "信用卡戶帳款資訊"):
+        m = CARD_ROW.match(line)
+        if m and "發卡日期" not in line:
+            k1.append({k: m[k] or "" for k in ("issuer", "card", "issued", "stopped", "status")})
+    k2, between, pending, bad = [], [], [], []
+    for line in _section(lines, "信用卡戶帳款資訊", "說明"):
+        m = MONTH_ROW.match(line)
+        if m:
+            k2.append(m)
+            between.append(pending)
+            pending = []
+        elif FRAGMENT.fullmatch(line):
+            pending.append(line)
+        elif re.match(ROC_DATE, line):
+            bad.append(line)
+    between.append(pending)
+    rows = []
+    for i, m in enumerate(k2):
+        head = _split(between[i], from_end=True)
+        tail = _split(between[i + 1], from_end=False)
+        rest = (m["rest"] or "").split()
+        rows.append({"date": m["date"], "issuer": m["issuer"], "card": m["card"],
+                     "limit": m["limit"] + "元", "due": m["due"] + "元", "unpaid": m["unpaid"] + "元",
+                     "pay": "".join(head + [m["pay"] or ""] + tail), "cash": m["cash"],
+                     "debt": rest[0] if rest else "", "closed": " ".join(rest[1:])})
+    return k1, rows, bad
+
+
 def parse(texts) -> Report:
     rep = Report(report_date=report_date(texts))
     lines = [ln.strip() for t in texts for ln in t.splitlines()]
     lines = [ln for ln in lines if not NOISE.fullmatch(ln)]
 
-    for line in _section(lines, "信用卡持卡紀錄", "信用卡戶帳款資訊"):
-        m = CARD_ROW.match(line)
-        if not m or "發卡日期" in line:
-            continue
-        card = m["card"]
+    k1, k2, bad = _rows_by_text(lines)
+    pages = getattr(texts, "words", None)
+    if pages:
+        # By position when that finds at least the rows the text did (it also finds
+        # rows whose names wrapped onto other lines); else the layout is not a table.
+        by_pos = _rows_by_position(pages, K1_HEAD, "發卡日期", "issued")
+        if by_pos is not None and len(by_pos) >= len(k1):
+            k1 = by_pos
+        by_pos = _rows_by_position(pages, K2_HEAD, "應付帳款", "date")
+        if by_pos is not None and len(by_pos) >= len(k2) + len(bad):
+            k2, bad = by_pos, []
+    rep.problems.extend(f"無法解析的帳款列：{line}" for line in bad)
+
+    for r in k1:
+        card = r["card"]
         kind = re.search(r"(正卡|附卡)$", card)
         rep.cards.append({
-            "report_date": rep.report_date, "issuer": m["issuer"], "bank": _bank(m["issuer"]),
+            "report_date": rep.report_date, "issuer": r["issuer"], "bank": _bank(r["issuer"]),
             "card_name": card[:kind.start()].strip() if kind else card,
             "card_type": kind.group(1) if kind else "",
-            "issue_date": _iso(m["issued"]), "stop_date": _iso(m["stopped"]) if m["stopped"] else "",
-            "status": m["status"]})
+            "issue_date": _iso(r["issued"]) if re.fullmatch(ROC_DATE, r["issued"]) else r["issued"],
+            "stop_date": _iso(r["stopped"]) if re.fullmatch(ROC_DATE, r["stopped"]) else r["stopped"],
+            "status": r["status"]})
 
     total = next((TOTAL.search(ln) for ln in lines if TOTAL.search(ln)), None)
     if total:
@@ -139,39 +263,22 @@ def parse(texts) -> Report:
     elif any("信用卡戶帳款資訊" in ln for ln in lines):
         rep.problems.append("找不到信用卡帳款總餘額")
 
-    # Rows, and the payment-status fragments found before each row and after the last.
-    rows, between, pending = [], [], []
-    for line in _section(lines, "信用卡戶帳款資訊", "說明"):
-        m = MONTH_ROW.match(line)
-        if m:
-            rows.append(m)
-            between.append(pending)
-            pending = []
-        elif FRAGMENT.fullmatch(line):
-            pending.append(line)
-        elif re.match(ROC_DATE, line):
-            rep.problems.append(f"無法解析的帳款列：{line}")
-    between.append(pending)
-
-    for i, m in enumerate(rows):
-        before = list(between[i])
-        after = list(between[i + 1]) if i + 1 < len(between) else []
-        head = _split(before, from_end=True)
-        tail = _split(after, from_end=False)
-        pay = "".join(head + [m["pay"] or ""] + tail)
-        note = []
-        amounts = {}
+    for r in k2:
+        note, amounts = [], {}
         for k, col in (("limit", "credit_limit"), ("due", "amount_due"), ("unpaid", "not_yet_due")):
-            amounts[col], ok = _money(m[k])
+            raw = r[k].replace(" ", "")
+            m = re.fullmatch(rf"({MONEY})元?", raw)
+            amounts[col], ok = _money(m.group(1)) if m else (0.0, False)
             if not ok:
-                note.append(f"{col} {m[k]} 疑似被浮水印干擾")
-        rest = (m["rest"] or "").split()
+                note.append(f"{r['date']} {col} {raw or '空白'} 疑似被浮水印干擾")
+        if not r["issuer"]:
+            note.append(f"{r['date']} 沒有發卡機構")
         rep.months.append({
-            "report_date": rep.report_date, "statement_date": _iso(m["date"]),
-            "issuer": m["issuer"], "bank": _bank(m["issuer"]), "card_name": m["card"],
-            **amounts, "last_payment": pay, "cash_advance": m["cash"],
-            "debt_status": " ".join(rest), "statement_amount_due": "", "check": "",
-            "note": "；".join(note)})
+            "report_date": rep.report_date, "statement_date": _iso(r["date"]),
+            "issuer": r["issuer"], "bank": _bank(r["issuer"]), "card_name": r["card"],
+            **amounts, "last_payment": r["pay"], "cash_advance": r["cash"],
+            "debt_status": " ".join(x for x in (r["debt"], r["closed"]) if x),
+            "statement_amount_due": "", "check": "", "note": "；".join(note)})
         rep.problems.extend(note)
 
     if rep.stated_total is not None and rep.months:

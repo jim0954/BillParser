@@ -169,3 +169,125 @@ class JcicPdfTest(unittest.TestCase):
             for f in out.rglob("*"):
                 self.assertNotIn(secret, f.name)
         self.assertIn("浮水印移除", body)
+
+
+# A report drawn as a real table: names wrapped onto two lines sit half above and
+# half below their row, the payment status on three lines. All values are made up.
+K1_COLS = {"發卡機構": 70, "卡名": 180, "發卡日期": 290, "停卡日期": 360, "使用狀態": 430}
+K1_ROWS = [(["國泰世華商業", "銀行"], ["CUBE卡", "正卡"], "108/01/02", "", "使用中"),
+           (["第一銀行"], ["JCB 晶緻卡 正卡"], "109/03/01", "", "使用中"),
+           (["中國信託商業", "銀行"], ["VISA 附卡"], "105/01/10", "112/06/30", "停用")]
+K2_COLS = [("結帳日", 40), ("發卡機構", 100), ("卡名", 170), ("額度", 235), ("應付帳款", 295),
+           ("待付款", 350), ("繳款狀況", 405), ("預借現金", 460), ("狀態", 505), ("債權結案", 550)]
+PAID = ["全額繳", "清-無遲", "延"]
+
+
+def k2_rows(month, amounts):
+    (a, b, c) = amounts
+    return [(f"115/{month}/22", ["國泰世華商業", "銀行"], ["CUBE卡"], "200,000元", a, "0元", ["不須繳款"]),
+            (f"115/{month}/21", ["第一銀行"], ["簽帳金融", "卡"], "300,000元", b, "0元", PAID),
+            (f"115/{month}/19", ["中國信託商業", "銀行"], ["英雄聯盟", "卡"], "250,000元", c, "200元", PAID)]
+
+
+def make_table_report(path: Path, total="1,600元"):
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.pdfgen import canvas
+    font = next(f for f in FONT_CANDIDATES if Path(f).exists())
+    pdfmetrics.registerFont(TTFont("CJK", font))
+    c = canvas.Canvas(str(path))
+
+    def cell(x, y, lines):
+        for k, line in enumerate(lines):
+            c.drawCentredString(x, y + ((len(lines) - 1) / 2 - k) * 11, line)
+
+    def k2_table(y, rows):
+        c.drawString(40, y, "本期 未到期 上期 是否 債權")
+        for name, x in K2_COLS:
+            c.drawCentredString(x, y - 12, name)
+        y -= 50
+        for date_, issuer, card, limit, due, unpaid, pay in rows:
+            cell(40, y, [date_])
+            cell(100, y, issuer)
+            cell(170, y, card)
+            for x, v in ((235, limit), (295, due), (350, unpaid)):
+                cell(x, y, [v])
+            cell(405, y, pay)
+            cell(460, y, ["無"])
+            y -= 40
+        return y
+
+    def watermark():
+        c.setFillColorRGB(0.8, 0.8, 0.8)
+        c.setFont("CJK", 9)
+        for i, ch in enumerate("R115120100000R9" * 4):
+            c.drawString(293, 812 - i * 14, ch)
+        c.setFillColorRGB(0, 0, 0)
+        c.setFont("CJK", 9)
+
+    c.setFont("CJK", 9)
+    c.drawString(40, 800, "當事人綜合信用報告")
+    c.drawString(40, 785, "截至印表時間（ 115/12/01 10:00:00 ）止，")
+    c.drawString(40, 760, "表 K1 信用卡持卡紀錄")
+    for name, x in K1_COLS.items():
+        c.drawCentredString(x, 740, name)
+    y = 710
+    for issuer, card, issued, stopped, status in K1_ROWS:
+        cell(70, y, issuer)
+        cell(180, y, card)
+        cell(290, y, [issued])
+        cell(360, y, [stopped] if stopped else [])
+        cell(430, y, [status])
+        y -= 35
+    c.drawString(40, y, "說明：信用卡資料揭露期限，自停卡日期起揭露5年。")
+    c.drawString(40, y - 25, "表 K2 信用卡戶帳款資訊")
+    c.drawString(40, y - 40, f"信用卡帳款總餘額 {total}")
+    k2_table(y - 65, k2_rows("11", ("-50元", "450元", "1,000元")))
+    c.drawString(250, 40, "第 1 頁 ( 共 2 頁 )")
+    watermark()
+    c.showPage()
+    c.setFont("CJK", 9)
+    c.drawString(40, 800, "當事人綜合信用報告")
+    end = k2_table(780, k2_rows("10", ("0元", "998元", "2,100元")))
+    c.drawString(40, end, "說明:")
+    c.drawString(40, end - 14, "1. 信用卡戶帳款資料揭露期限，繳款資料自繳款截止日起揭露1年。")
+    watermark()
+    c.showPage()
+    c.save()
+
+
+@unittest.skipUnless(_can_make_pdf(), "needs reportlab and a CJK font")
+class JcicTableTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.pdf = Path(self.tmp.name) / "r.pdf"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def read(self, **kw):
+        make_table_report(self.pdf, **kw)
+        texts, _ = read_pdf(self.pdf, PasswordBook([]))
+        return jcic.parse(texts)
+
+    def test_wrapped_names(self):
+        rep = self.read()
+        self.assertEqual(rep.problems, [])
+        self.assertEqual([(c["issuer"], c["bank"], c["card_name"], c["card_type"], c["stop_date"])
+                          for c in rep.cards], [
+            ("國泰世華商業銀行", "國泰世華", "CUBE卡", "正卡", ""),
+            ("第一銀行", "第一銀行", "JCB 晶緻卡", "正卡", ""),
+            ("中國信託商業銀行", "中國信託", "VISA", "附卡", "2023-06-30")])
+        self.assertEqual([(m["statement_date"], m["issuer"], m["card_name"], m["amount_due"],
+                           m["not_yet_due"], m["last_payment"]) for m in rep.months], [
+            ("2026-11-22", "國泰世華商業銀行", "CUBE卡", -50, 0, "不須繳款"),
+            ("2026-11-21", "第一銀行", "簽帳金融卡", 450, 0, "全額繳清-無遲延"),
+            ("2026-11-19", "中國信託商業銀行", "英雄聯盟卡", 1000, 200, "全額繳清-無遲延"),
+            ("2026-10-22", "國泰世華商業銀行", "CUBE卡", 0, 0, "不須繳款"),
+            ("2026-10-21", "第一銀行", "簽帳金融卡", 998, 0, "全額繳清-無遲延"),
+            ("2026-10-19", "中國信託商業銀行", "英雄聯盟卡", 2100, 200, "全額繳清-無遲延")])
+        self.assertEqual(rep.stated_total, 1600)
+
+    def test_total_still_checked(self):
+        rep = self.read(total="1,700元")
+        self.assertIn("帳款總餘額：報告寫 1700，明細算出 1600", rep.problems)
