@@ -214,6 +214,11 @@ class RedactRegressionTest(unittest.TestCase):
         self.assertNotIn("200,000", out)
         self.assertIn("01/05 01/06 全聯 100", out)
 
+    def test_page_dump_masks_birth_date(self):
+        # 聯徵 reports list the date of birth next to the name
+        for line in ("出生日期：075/03/12", "出生年月日 1986/03/12", "生日 1986-03-12"):
+            self.assertNotIn("03", redact_page(line), line)
+
 
 class ParseRegressionTest(unittest.TestCase):
     """Parser bugs found in the review, each reproduced first."""
