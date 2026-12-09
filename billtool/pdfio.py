@@ -8,6 +8,53 @@ import pdfplumber
 from pypdf import PdfReader
 
 
+# 聯徵 reports carry a watermark of digits and "R" that lands inside table rows.
+WATERMARKED = "當事人綜合信用報告"
+_WATERMARK_CHARS = set("R0123456789")
+
+
+class PageTexts(list):
+    """Page texts, plus notes on what was removed from each page (for the dump)."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.notes = []
+
+
+def _rotated(ch) -> bool:
+    m = ch.get("matrix") or (1, 0, 0, 1, 0, 0)
+    return abs(m[1]) > 1e-3 or abs(m[2]) > 1e-3
+
+
+def _style(ch):
+    font = (ch.get("fontname") or "").split("+")[-1]
+    return font, round(ch.get("size") or 0, 1), str(ch.get("non_stroking_color"))
+
+
+def strip_watermark(page):
+    """(page without watermark characters, a note describing the character styles).
+
+    Watermark characters are drawn rotated, or in a style (font, size, colour) that
+    only ever draws "R" and digits. Table text shares its style with commas, slashes,
+    "元" or letters, so it is kept. The note lists styles and counts, never the text.
+    """
+    chars = page.chars
+    by_style = {}
+    for ch in chars:
+        by_style.setdefault(_style(ch), []).append(ch)
+    marked = {s for s, cs in by_style.items()
+              if len(cs) >= 5 and any(c["text"] == "R" for c in cs)
+              and all(c["text"] in _WATERMARK_CHARS for c in cs)}
+    drop = lambda ch: _rotated(ch) or _style(ch) in marked   # noqa: E731
+    lines = []
+    for s, cs in sorted(by_style.items(), key=lambda kv: -len(kv[1])):
+        only = all(c["text"] in _WATERMARK_CHARS for c in cs)
+        lines.append(f"  {s[0]} {s[1]}pt 顏色{s[2]}：{len(cs)} 字，旋轉 {sum(map(_rotated, cs))}，"
+                     f"{'只有 R 和數字' if only else '一般文字'}，移除 {sum(map(drop, cs))}")
+    clean = page.filter(lambda o: o.get("object_type") != "char" or not drop(o))
+    return clean, "\n".join(lines)
+
+
 class DecryptError(Exception):
     """None of the candidate passwords opened the PDF."""
 
@@ -63,7 +110,13 @@ def read_pdf(path: Path, book: PasswordBook, key=None):
             raise DecryptError(path.name)
         book.remember(key, password)
     with pdfplumber.open(io.BytesIO(data), password=password) as pdf:
-        texts = [page.extract_text() or "" for page in pdf.pages]
+        texts = PageTexts(page.extract_text() or "" for page in pdf.pages)
+        if any(WATERMARKED in t for t in texts):
+            texts = PageTexts()
+            for page in pdf.pages:
+                clean, note = strip_watermark(page)
+                texts.append(clean.extract_text() or "")
+                texts.notes.append(note)
     joined = "\f".join(texts)
     # Image-only (scanned) PDFs have no text; fall back to bytes so they aren't all "duplicates".
     digest = hashlib.sha256(joined.encode("utf-8") if joined.strip() else data).hexdigest()

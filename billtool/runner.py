@@ -7,7 +7,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from . import banks
+from . import banks, jcic
 from .fileio import write_csv, write_text_atomic
 from .parse import Transaction, find_balances, parse_statement, reconcile
 from .pdfio import DecryptError, PasswordBook, find_pdfs, read_pdf
@@ -105,10 +105,55 @@ def _require_dir(root: Path):
         raise FileNotFoundError(f"找不到帳單資料夾：{root}")
 
 
+def _name(batch: Batch, pdf: Path, texts) -> str:
+    """A 聯徵 report is renamed by its print date: people save it under their own name."""
+    if jcic.is_report(texts):
+        folder = Path(batch.name(pdf)).parent
+        return str(folder / f"聯徵報告_{jcic.report_date(texts) or '日期不明'}.pdf")
+    return batch.name(pdf)
+
+
 def _write_dump(batch: Batch, pdf: Path, texts, target_root: Path):
-    target = target_root / Path(batch.name(pdf)).with_suffix(".txt")
+    target = target_root / Path(_name(batch, pdf, texts)).with_suffix(".txt")
     body = "\n".join(f"===== page {i + 1} =====\n{t}" for i, t in enumerate(texts))
+    notes = getattr(texts, "notes", [])
+    if notes:   # how the watermark was told apart, without any of the text
+        body += "\n===== 浮水印移除（字型 大小 顏色：字數）=====\n" + "\n".join(
+            f"page {i + 1}\n{n}" for i, n in enumerate(notes))
     write_text_atomic(target, redact_page(body, batch.words))
+
+
+def _jcic_row(name, texts, reports) -> dict:
+    """The statements.csv row for a 聯徵 report: OK when every row read cleanly."""
+    row = {"source_file": name, "bank": "聯徵", "parser": "JCIC"}
+    try:
+        rep = jcic.parse(texts)
+    except Exception as e:  # a parser bug must not lose the other statements
+        return {**row, "status": "PARSE_ERROR", "error": type(e).__name__}
+    reports.append(rep)
+    status = "OK" if rep.months and not rep.problems else ("NO_TXN" if not rep.months else "MISMATCH")
+    note = f"信用卡 {len(rep.cards)} 張、帳款 {len(rep.months)} 筆"
+    if rep.problems:
+        note += "；" + "；".join(rep.problems)
+    return {**row, "statement_date": rep.report_date, "txn_count": len(rep.months),
+            "statement_total": "" if rep.stated_total is None else rep.stated_total,
+            "status": status, "note": note}
+
+
+def _write_jcic(reports, stmts, out: Path, log):
+    """jcic_cards.csv and jcic_card_months.csv; each month checked against the statements."""
+    bills = [s for s in stmts if s.get("parser") != "JCIC"]
+    cards, months = [], []
+    for rep in reports:
+        jcic.check_against_statements(rep, bills)
+        cards.extend(rep.cards)
+        months.extend(rep.months)
+    write_csv(out / "jcic_cards.csv", jcic.CARD_COLUMNS, cards)
+    write_csv(out / "jcic_card_months.csv", jcic.MONTH_COLUMNS,
+              sorted(months, key=lambda m: (m["bank"], m["statement_date"])))
+    differ = sum(m["check"] == "不一致" for m in months)
+    log(f"聯徵：信用卡 {len(cards)} 張、帳款 {len(months)} 筆 → {out / 'jcic_card_months.csv'}"
+        + (f"（{differ} 筆和帳單的本期應繳不一致）" if differ else ""))
 
 
 def run_dump(root: Path, out: Path, passwords, words_file: Path, log=print):
@@ -132,13 +177,17 @@ def run_extract(root: Path, out: Path, passwords, words_file: Path, log=print, d
     """
     _require_dir(root)
     batch = Batch(root, PasswordBook(passwords), load_words(words_file))
-    all_txns, stmts = [], []
+    all_txns, stmts, reports = [], [], []
     for pdf, texts in batch:
-        name = batch.name(pdf)
-        bank = redact(banks.detect(pdf, root, "\n".join(texts[:2])), batch.words)
-        log(f"處理中：{name}（{bank}）")
+        name = _name(batch, pdf, texts)
         if dump:
             _write_dump(batch, pdf, texts, out / "dump")
+        if jcic.is_report(texts):
+            log(f"處理中：{name}（聯徵報告）")
+            stmts.append(_jcic_row(name, texts, reports))
+            continue
+        bank = redact(banks.detect(pdf, root, "\n".join(texts[:2])), batch.words)
+        log(f"處理中：{name}（{bank}）")
         try:
             txns, sdate, total, parser = parse_statement(
                 "\n".join(texts), bank=bank,
@@ -166,6 +215,8 @@ def run_extract(root: Path, out: Path, passwords, words_file: Path, log=print, d
         stmts.append({"source_file": batch.name(pdf), "bank": banks.detect(pdf, root),
                       "status": "READ_ERROR", "error": err})
 
+    if reports:
+        _write_jcic(reports, stmts, out, log)
     write_csv(out / "transactions.csv", Transaction.columns(),
               (_csv_row(t) for t in sorted(all_txns, key=lambda t: t.txn_date)))
     write_csv(out / "statements.csv", STATEMENT_COLUMNS, stmts)

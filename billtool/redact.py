@@ -48,7 +48,7 @@ _MASKED_NUMBER = re.compile(r"(?<![A-Za-z0-9*-])[\dXx*][\dXx*-]{6,}[\dXx*](?![A-
 _HYPHEN_NUMBER = re.compile(r"(?<![\w-])\d{2,}(?:-\d{2,}){1,4}(?![\w-])")
 
 # Dump only: hide what follows these labels, and lines that look like a street address.
-_LABEL_LINE = re.compile(r"(持卡人|姓\s*名|戶\s*名|地\s*址|住\s*址|寄送|通訊處|信用額度|出\s*生(?:\s*日期|\s*年月日)?|生\s*日)(.*)")
+_LABEL_LINE = re.compile(r"(持卡人|姓\s*名|戶\s*名|地\s*址|住\s*址|寄送|通訊處|信用額度|出\s*生(?:\s*日期|\s*年月日)?|生\s*日|報表編號)(.*)")
 _ADDRESS_LINE = re.compile(r"[縣市].{0,12}?[區鄉鎮市].*?[路街道段巷弄號樓]")
 
 
